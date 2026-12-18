@@ -13,6 +13,7 @@ instagram·threads가 `open(dest, "wb")` + `resp.read()`로 최종 경로에 직
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import os
 import re
@@ -20,6 +21,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 _log = logging.getLogger(__name__)
 
@@ -31,6 +33,28 @@ _QUERY_RE = re.compile(r"\?.*$")
 # Content-Length 토큰 검증 — ASCII 십진 숫자만(부호·유니코드 숫자 배제, iter3 P2-1).
 # `int()`는 `+10`·`１０`(전각 숫자)도 파싱해버려 fail-closed 명세와 어긋난다.
 _ASCII_DIGITS_RE = re.compile(r"[0-9]+")
+
+# 리다이렉트 시 외부 호스트로 전달하지 않을 민감 헤더(대소문자 무관).
+_SENSITIVE_REDIRECT_HEADERS = frozenset(
+    {"cookie", "cookie2", "authorization", "proxy-authorization"}
+)
+
+
+def _is_stdlib_urlopen(fn) -> bool:
+    """테스트 monkeypatch 여부 판별 — import 순서와 무관하게 동작한다."""
+    return (
+        getattr(fn, "__module__", None) == "urllib.request"
+        and getattr(fn, "__qualname__", None) == "urlopen"
+    )
+
+
+@dataclass(frozen=True)
+class DownloadResult:
+    """download_to_file_result() 결과(성공 여부, 원인, HTTP 상태코드)."""
+
+    ok: bool
+    reason: str
+    status_code: int | None = None
 
 
 def _redact(url: str) -> str:
@@ -90,7 +114,97 @@ class _DownloadTooLarge(Exception):
     """스트림이 max_bytes를 초과 — download_to_file 내부 신호(상한 시점에 이미 warning)."""
 
 
-def download_to_file(
+class _RedirectRejectedError(urllib.error.URLError):
+    """리다이렉트 대상이 허용 호스트·스킴·횟수 제한을 위반."""
+
+
+def _url_allowed(
+    url: str,
+    *,
+    host_pattern: re.Pattern[str] | None,
+    require_https: bool,
+) -> bool:
+    scheme = urlsplit(url).scheme.lower()
+    if scheme not in {"http", "https"}:
+        return False
+    if require_https and scheme != "https":
+        return False
+    if host_pattern is not None and not host_pattern.match(url):
+        return False
+    return True
+
+
+def _strip_sensitive_headers(req: urllib.request.Request) -> None:
+    for header_map in (req.headers, req.unredirected_hdrs):
+        for key in list(header_map):
+            if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                del header_map[key]
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """매 리다이렉트 홉마다 스킴·호스트 화이트리스트·횟수·민감 헤더를 강제한다."""
+
+    def __init__(
+        self,
+        *,
+        host_pattern: re.Pattern[str] | None,
+        require_https: bool,
+        max_redirects: int = 5,
+    ) -> None:
+        self._host_pattern = host_pattern
+        self._require_https = require_https
+        self._max_redirects = max_redirects
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._hops += 1
+        if self._hops > self._max_redirects:
+            if fp is not None:
+                fp.close()
+            raise _RedirectRejectedError(f"리다이렉트 횟수 초과({_redact(req.full_url)})")
+        resolved = urljoin(req.full_url, newurl)
+        if not _url_allowed(
+            resolved,
+            host_pattern=self._host_pattern,
+            require_https=self._require_https,
+        ):
+            if fp is not None:
+                fp.close()
+            raise _RedirectRejectedError(f"리다이렉트 호스트 비허용({_redact(resolved)})")
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None:
+            _strip_sensitive_headers(new_req)
+        return new_req
+
+
+def _open_checked(
+    req: urllib.request.Request,
+    *,
+    timeout: int,
+    host_pattern: re.Pattern[str] | None,
+    require_https: bool,
+):
+    """기본 urlopen이면 SafeRedirectHandler를, 테스트 monkeypatch 시엔 urlopen+geturl 재검사를 쓴다."""
+    if _is_stdlib_urlopen(urllib.request.urlopen):
+        opener = urllib.request.build_opener(
+            _SafeRedirectHandler(host_pattern=host_pattern, require_https=require_https)
+        )
+        resp = opener.open(req, timeout=timeout)
+    else:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    geturl = getattr(resp, "geturl", None)
+    final_url = geturl() if callable(geturl) else None
+    if isinstance(final_url, str) and final_url and not _url_allowed(
+        final_url, host_pattern=host_pattern, require_https=require_https
+    ):
+        close = getattr(resp, "close", None)
+        if callable(close):
+            close()
+        raise _RedirectRejectedError(f"리다이렉트 최종 호스트 비허용({_redact(final_url)})")
+    return resp
+
+
+def download_to_file_result(
     url: str,
     out: Path,
     *,
@@ -98,62 +212,43 @@ def download_to_file(
     timeout: int = 60,
     max_bytes: int,
     host_pattern: re.Pattern[str] | None = None,
-) -> bool:
-    """URL을 chunk 스트리밍으로 받아 원자적으로 out에 쓴다.
+    require_https: bool = False,
+) -> DownloadResult:
+    """URL을 chunk 스트리밍으로 받아 원자적으로 out에 쓰고 구조화 결과를 돌려준다.
 
-    - `host_pattern`이 주어지면(compiled regex) URL이 매치하지 않으면 즉시 skip
-      (SSRF 방어 — 호출 전 이미 검증됐어도 여기서 2중 방어).
-    - `max_bytes` 초과 시 즉시 중단, 부분 tmp를 정리하고 out은 무손상.
-    - **조기 EOF 방어(round-33 iter2 P0, iter3 P0 강화)**: `resp.read(n)`은 서버가
-      Content-Length보다 짧게 보내고 정상 close해도 예외 없이 짧은 데이터 뒤 b""를
-      반환한다 — 그대로 두면 부분 응답이 "성공"으로 커밋돼 기존 완전 캐시를 잘린
-      파일로 덮어쓴다. 그래서 Content-Length 헤더를 3-state로 분류한다
-      (`_content_length_state`):
-        - **absent**(헤더 자체가 없음) — close-delimited 응답으로 간주, 검증 불가라
-          기존대로 관대 커밋(스트림이 예외 없이 끝까지 오면 성공).
-        - **valid**(모든 값이 동일한 음이 아닌 정수) — 그 정수를 선언 길이로 삼아
-          (a) 읽기 전: 선언 길이가 max_bytes를 넘으면 한 바이트도 안 읽고 거부.
-          (b) 스트림 완료 후: 실제 받은 바이트 수가 선언 길이와 다르면(조기 EOF)
-          실패로 처리하고 tmp를 버린다.
-        - **invalid**(헤더는 있는데 정수 아님·음수·서로 다른 다중값·빈 값 —
-          예: `"10, 10"`을 그냥 int() 캐스팅하면 실패해 "헤더 없음"으로 강등되고
-          조기 EOF 방어가 통째로 우회되는 회귀가 있었다) — 응답을 신뢰하지 않고
-          **읽기 전에 즉시 거부**한다. 관대 커밋은 absent에 한정되고, 헤더가
-          있는데 파싱 불가능하면 거부가 기본값이다.
-      CDN 미디어는 보통 Content-Length를 정상적으로 주므로 실무 케이스는 valid
-      경로가 커버한다.
-    - 성공(HTTP 200 + 상한 이내로 스트림 완료 + 길이 검증 통과) 시에만 tmp를
-      out으로 rename하고 True를 반환한다. 그 외 모든 경로는 False — out은 절대
-      건드리지 않는다.
+    - 초기 URL과 리다이렉트 매 홉 모두 스킴(`require_https` 시 `https://`) 및
+      `host_pattern`을 검증하며 민감 헤더(`Cookie`/`Authorization`)를 전달하지 않는다.
+    - HTTP 거절(`http_error` + `status_code`), 리다이렉트 거절(`redirect_rejected`)을
+      호출자가 구분해 즉시 중단할 수 있다.
     """
-    if host_pattern is not None and not host_pattern.match(url):
+    if not _url_allowed(url, host_pattern=host_pattern, require_https=require_https):
         _log.debug("다운로드 호스트 비허용 — skip: %s", _redact(url))
-        return False
+        return DownloadResult(False, "host_rejected")
 
     req = urllib.request.Request(url, headers=headers)
     tmp: Path | None = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_checked(
+            req, timeout=timeout, host_pattern=host_pattern, require_https=require_https
+        ) as resp:
             if resp.status != 200:
                 _log.debug("미디어 HTTP %s — skip %s", resp.status, _redact(url))
-                return False
+                status_code = resp.status if isinstance(resp.status, int) else None
+                return DownloadResult(False, "http_error", status_code=status_code)
 
             resp_headers = getattr(resp, "headers", None)
             cl_state, declared_length = _content_length_state(resp_headers)
             if cl_state == "invalid":
-                # 헤더는 있는데 파싱 불가(비정수·음수·서로 다른 다중값·빈 값) —
-                # "헤더 없음(관대 커밋)"으로 강등하면 조기 EOF 방어가 우회된다.
-                # 응답을 신뢰하지 않고 읽기 전에 거부.
                 _log.warning(
                     "Content-Length 비정상 — 커밋 거부 %s", _redact(url)
                 )
-                return False
+                return DownloadResult(False, "invalid_content_length")
             if cl_state == "valid" and declared_length > max_bytes:
                 _log.warning(
                     "미디어 선언 크기(%dB)가 상한(%dB) 초과 — 읽기 전 거부 %s",
                     declared_length, max_bytes, _redact(url),
                 )
-                return False
+                return DownloadResult(False, "too_large")
 
             tmp = _make_tmp_path(out)
             total = 0
@@ -176,22 +271,73 @@ def download_to_file(
                     declared_length, total, _redact(url),
                 )
                 _cleanup_tmp(tmp)
-                return False
+                return DownloadResult(False, "early_eof")
 
         tmp.replace(out)
-        return True
+        return DownloadResult(True, "ok", status_code=200)
     except _DownloadTooLarge:
-        pass  # 이미 warning 로그됨
-    except urllib.error.HTTPError as exc:  # 4xx/5xx — 흔함, debug(노이즈 회피)
-        _log.debug("미디어 HTTP %s — %s", exc.code, _redact(url))
+        reason = "too_large"  # 이미 warning 로그됨
+    except _RedirectRejectedError as exc:
+        _log.warning("리다이렉트 거부 %s — %s", _redact(url), getattr(exc, "reason", str(exc)))
+        reason = "redirect_rejected"
+    except urllib.error.HTTPError as exc:  # 4xx/5xx
+        code = exc.code if isinstance(getattr(exc, "code", None), int) else None
+        final_url = exc.geturl() if callable(getattr(exc, "geturl", None)) else getattr(exc, "url", None)
+        close = getattr(exc, "close", None)
+        if callable(close):
+            close()
+        if isinstance(final_url, str) and final_url and not _url_allowed(
+            final_url, host_pattern=host_pattern, require_https=require_https
+        ):
+            _log.warning("리다이렉트 최종 호스트 비허용 — %s", _redact(final_url))
+            reason = "redirect_rejected"
+            code = None
+        else:
+            _log.debug("미디어 HTTP %s — %s", code, _redact(url))
+            reason = "http_error"
+        if tmp is not None:
+            _cleanup_tmp(tmp)
+        return DownloadResult(False, reason, status_code=code)
     except OSError as exc:  # 네트워크(URLError)·디스크 풀/권한 — 운영 이슈는 가시화
         _log.warning("미디어 다운로드 오류 %s — %s", _redact(url), type(exc).__name__)
+        reason = "network_error"
     except Exception as exc:  # 예상 못 한 오류(코드 버그) — 가시화
         _log.warning("미디어 다운로드 예외 %s — %s", _redact(url), type(exc).__name__)
         _log.debug("미디어 다운로드 예외 상세", exc_info=True)
+        reason = "unexpected_error"
     if tmp is not None:  # 실패 공통: 자기 tmp만 정리 — out(기존 캐시)은 절대 안 건드림
         _cleanup_tmp(tmp)
-    return False
+    return DownloadResult(False, reason)
+
+
+def download_to_file(
+    url: str,
+    out: Path,
+    *,
+    headers: dict[str, str],
+    timeout: int = 60,
+    max_bytes: int,
+    host_pattern: re.Pattern[str] | None = None,
+    require_https: bool = False,
+) -> bool:
+    """URL을 chunk 스트리밍으로 받아 원자적으로 out에 쓴다.
+
+    - `host_pattern`이 주어지면(compiled regex) URL이 매치하지 않으면 즉시 skip
+      (SSRF 방어 — 호출 전 이미 검증됐어도 여기서 2중 방어).
+    - `max_bytes` 초과 시 즉시 중단, 부분 tmp를 정리하고 out은 무손상.
+    - **조기 EOF 방어(round-33 iter2 P0, iter3 P0 강화)**: Content-Length 헤더를
+      3-state(absent/valid/invalid)로 분류해 부분 응답 커밋을 막는다.
+    - 리다이렉트 매 홉의 스킴·호스트를 재검증하며 실패 시 out은 절대 건드리지 않는다.
+    """
+    return download_to_file_result(
+        url,
+        out,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        host_pattern=host_pattern,
+        require_https=require_https,
+    ).ok
 
 
 def _content_length_state(headers: object) -> tuple[str, int | None]:

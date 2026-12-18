@@ -30,7 +30,7 @@ fetch : 어떤 지원 플랫폼 URL이든, 또는 존재하는 로컬 파일 경
   --transcribe/--no-transcribe
                     전사 강제 on/off. 미지정 시 smart에 위임, 로컬 AV는 기본 자동이나
                     --no-transcribe가 명시되면 실행하지 않는다.
-  --whisper-model M (--transcribe와 함께) whisper 모델명(미지정 시 도구 기본값 large-v3)
+  --whisper-model M (--transcribe와 함께) 로컬 전사 모델명(미지정 시 도구 기본값)
   --whisper-device D (--transcribe와 함께) whisper 디바이스(미지정 시 도구 기본값 cuda)
   --whisper-compute C (--transcribe와 함께) whisper compute type(미지정 시 도구 기본값
                     float16). CPU 디바이스는 int8 필요, float16은 GPU 전용.
@@ -49,7 +49,7 @@ X 인증 (x):
   .env.local 또는 환경변수 X_COOKIES_FILE에 적는다. 미설정·파일 없음·만료이면 빈 결과가
   아니라 AuthRequired 오류로 끝난다.
 
-web 옵션 (범용 폴백, 7플랫폼 host 미매칭 http(s) URL 대상 — round-10):
+web 옵션 (범용 폴백, 7플랫폼 host 미매칭 http(s) URL 대상):
   --js auto|true|false    auto(기본, SSR 껍데기 의심 시 자동 JS 렌더 승격)/
                           true(항상 JS 렌더 강제)/false(정적 tier1만)
   --timeout N             tier1 요청 타임아웃 초(기본 25)
@@ -82,7 +82,7 @@ def _write_threads_progress(event: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # CLI help는 영어 우선 + 한국어 병기(round-21, 공개 대비).
+    # CLI help는 영어 우선 + 한국어 병기.
     ap = argparse.ArgumentParser(
         prog="sipher",
         description=(
@@ -118,10 +118,17 @@ def main(argv: list[str] | None = None) -> int:
             "명령줄 옵션이 .env.local보다 우선. X는 로그인 쿠키 필수 — 없거나 만료되면 AuthRequired 오류)."
         ))
     pf.add_argument("url", help="URL or local file path (URL 또는 로컬 파일 경로)")
-    pf.add_argument("--collector", choices=["aside"], default=None,
-                    help="(TikTok) opt-in read-only browser collection; no media download. "
-                         "Before use, operator must confirm remaining KST daily budget (2/account). "
-                         "(계정당 KST 하루 2회 잔여를 운영자가 확인; 불명확하면 실행 금지)")
+    pf.add_argument("--collector", choices=["aside", "instaloader"], default=None,
+                    help="aside: read-only browser collection (Instagram default: cookie-free 1x original media "
+                         "download; single post/reel URL only, adapter enforces 1-at-a-time lock, min interval, "
+                         "and hourly window cap, reporting next retry time on limit without queuing or cookie "
+                         "fallback; stop on first warning/login/block. TikTok opt-in: no media download; confirm "
+                         "remaining KST daily budget 2/account before use). instaloader: Instagram cookie-session "
+                         "path, explicit only (subject to account rate limit/lock). "
+                         "(aside: Instagram 기본[원본 미디어 1회 내려받기 · 단일 URL 1건만 허용 · 동시 1건 잠금/최소 간격/"
+                         "시간당 상한 자동 적용 및 초과 시 대기열·쿠키 전환 없이 재시도 시각 안내 · 첫 경고/로그인/차단 시 "
+                         "즉시 중단] · TikTok 선택[미디어 없음 · 계정당 KST 하루 2회 잔여 확인]. instaloader: "
+                         "Instagram 쿠키 세션 경로, 명시할 때만[계정 제한·잠금 유지])")
     pf.add_argument("--json", action="store_true", dest="json_output",
                      help="print normalized JSON to stdout (정규화 JSON을 stdout에 출력)")
     pf.add_argument("--out", default=None, dest="out_file",
@@ -161,15 +168,15 @@ def main(argv: list[str] | None = None) -> int:
                           "첫댓글까지 자동. --no-smart면 현행 opt-in(개별 플래그 명시)로 전환")
     pf.add_argument("--ocr", action=argparse.BooleanOptionalAction, default=None,
                      help="OCR 인리치 강제 on/off(미지정=smart 위임, --no-ocr로 비용 opt-out) "
-                          "(media_paths[] 이미지를 Gemini OCR로)")
+                          "(media_paths[] 이미지를 설정된 비전 OCR 로스터(OCR_CANDIDATES/OCR_JUDGES)로)")
     pf.add_argument("--transcribe", action=argparse.BooleanOptionalAction, default=None,
                      help="전사 강제 on/off(미지정=smart 위임, --no-transcribe로 opt-out) "
-                          "(오디오/영상을 로컬 whisper로). Spoken language is auto-detected per file; "
+                          "(오디오/영상을 로컬 전사 도구로). Spoken language is auto-detected per file; "
                           "force it with SIPHER_TRANSCRIBE_LANG (e.g. en). "
                           "(전사 언어는 파일마다 자동 감지, 강제하려면 SIPHER_TRANSCRIBE_LANG)")
     pf.add_argument("--whisper-model", default=None, dest="whisper_model",
-                     help="(--transcribe) whisper model, tool default large-v3 "
-                          "(whisper 모델명, 미지정 시 도구 기본값)")
+                     help="(--transcribe) local transcription model, tool default "
+                          "(로컬 전사 모델명, 미지정 시 도구 기본값)")
     pf.add_argument("--whisper-device", default=None, dest="whisper_device",
                      help="(--transcribe) whisper device, tool default cuda "
                           "(whisper 디바이스)")
@@ -270,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.web_timeout is not None:
         kwargs["timeout"] = args.web_timeout
 
-    # Threads adapter만 R42 progress callback을 받는다. 다른 adapter에 공통 kwarg를
+    # Threads adapter만 progress callback을 받는다. 다른 adapter에 공통 kwarg를
     # 흘려 TypeError를 내지 않도록 host 판별 후에만 넣는다.
     try:
         if detect_platform(args.url) == "threads":

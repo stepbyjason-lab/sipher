@@ -8,17 +8,16 @@
 - **설치일:** 2026-07-02
 - **이식 방식:** vendored as-is — **무수정 원칙**. `engine/` 하위 전체 파일(`.py` ·
   `waf_profiles.yaml` · `templates/` · `tests/`)을 그대로 복사, `__pycache__`만 제외.
-  코드 리팩터·로직 변경 없음(`diff -rq` 로 소스와 바이트 동일 확인 완료, round-10
-  result에 기록).
-- **가져오지 않은 것(계약대로 제외):** 리포 루트의 `setup/`(설치 스크립트) ·
-  `SKILL.md`(Claude Skill 래퍼) · `references/` · 다국어 `README.*.md` · `assets/`
+  코드 리팩터·로직 변경 없음(`diff -rq`로 소스와 바이트 동일 확인 완료).
+- **가져오지 않은 것(의도적 제외):** 리포 루트의 `setup/`(설치 스크립트) ·
+  `SKILL.md`(에이전트 스킬 래퍼) · `references/` · 다국어 `README.*.md` · `assets/`
   — sipher는 `engine/`의 순수 코드 경로(`--no-playwright` 상당, Python import)만
   사용하므로 스킬/설정 계층은 불필요.
 - **호출 방식:** sipher `adapters/web/__init__.py`가 `adapters.web.engine`을 Python
   `import`로 직접 호출(`from .engine import fetch as engine_fetch`). subprocess/CLI
   경유 아님 — engine의 `--json` CLI 출력은 본문(content)을 의도적으로 생략하므로
   (`FetchResult.to_dict()`가 `content_length`만 노출), 본문을 얻으려면 Python
-  객체(`FetchResult.content`)에 직접 접근해야 한다(round-10 contract §0/§2 근거).
+  객체(`FetchResult.content`)에 직접 접근해야 한다.
 - **호출 모드:** 항상 `enable_playwright=False`(엔진 자체의 Playwright MCP 폴백
   경로는 절대 트리거하지 않음 — 무인 배치 환경에서 MCP 세션에 의존할 수 없으므로).
   JS 렌더가 필요하면 sipher 자체의 Tier2(`adapters/web/render.py`, Python
@@ -30,7 +29,7 @@
 
 - `engine/safety.py` — SSRF 방어(private/loopback/link-local/reserved/metadata IP
   차단, DNS-rebinding 방어, 리다이렉트 매 hop 재검증). sipher web 어댑터는 이를 1차
-  방어선으로 신뢰하고 별도 재구현하지 않는다(round-10 contract §5).
+  방어선으로 신뢰하고 별도 재구현하지 않는다.
 - `engine/fetch_chain.py` — WAF 프로파일 그리드 기반 fetch 오케스트레이션. 공개
   진입점은 `fetch(url, **kwargs) -> FetchResult`.
 - `engine/learning.py` — 호스트별 성공 라우트 학습 캐시(`~/.insane_search/learned.json`,

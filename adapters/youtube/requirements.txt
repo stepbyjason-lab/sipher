@@ -1,4 +1,4 @@
-# sipher-youtube 어댑터 의존성 (manifest — 설치는 사용자/승인 게이트)
+# sipher-youtube 어댑터 의존성 (manifest)
 yt-dlp>=2025.1            # 필수: 메타·미디어·자막·라이브채팅·--from-start (Unlicense)
 # 선택(옵션 기능 — 미설치 시 해당 기능만 skip):
 # youtube-transcript-api>=0.6      # --with-transcript (정제 전사, MIT, 키 불필요)

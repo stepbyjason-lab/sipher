@@ -201,9 +201,15 @@ def fetch(
     (large-v3/cuda/float16)에 위임. compute는 디바이스와 짝을 맞춰야 한다 —
     CPU는 int8 필요, float16은 GPU 전용.
     """
-    if collector not in (None, "aside"):
+    if collector not in (None, "aside", "instaloader"):
         raise ValueError("지원하지 않는 collector입니다")
-    if collector == "aside":
+    try:
+        is_instagram = _resolve_local(url) is None and detect_platform(url) == "instagram"
+    except ValueError:
+        is_instagram = False
+    if collector == "instaloader" and not is_instagram:
+        raise ValueError("collector='instaloader'는 Instagram 주소에만 씁니다")
+    if collector == "aside" and not is_instagram:
         # 별도 opt-in 경로: smart의 다운로드 기본값을 주입하지 않는다.
         from adapters.tiktok.aside import fetch as fetch_aside
 
@@ -232,7 +238,9 @@ def fetch(
         kwargs = _apply_smart_kwargs(
             platform, kwargs, smart=smart, download=download, comments=comments, transcribe=transcribe
         )
-        result = _adapter_fetch(platform)(url, **kwargs)
+        # R52b: Instagram 기본 경로는 aside다. instaloader는 명시 선택으로만 돈다(자동 폴백 없음).
+        module = "instagram.aside" if platform == "instagram" and collector != "instaloader" else platform
+        result = _adapter_fetch(module)(url, **kwargs)
         result = _apply_common_labels(platform, result, smart=smart, comments=comments)
     # 인리치먼트 미지정(None)은 smart 위임: smart=True→전량추출(True), False→현행 opt-in(False).
     # 로컬은 위에서 transcribe=None일 때만 True로 확정됐으므로 명시 False는 보존된다.

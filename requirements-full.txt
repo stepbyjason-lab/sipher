@@ -1,6 +1,6 @@
-# sipher FULL 프로필 — LITE 전부 + 개인 로그인 세션이 필요한 어댑터.
-# 대상: 본인(신뢰 대상), 브라우저 로그인 세션·GPU(whisper large-v3) 준비 가능한 환경.
-# docs/08-packaging.md 참조.
+# sipher FULL 프로필 — LITE 전부 + 브라우저 로그인·세션이 필요한 어댑터.
+# 브라우저 로그인 세션(X는 로그인 쿠키)·로컬 전사 도구 준비 가능한 개인용 환경.
+# 상세 안내는 README.md / README.ko.md 참조.
 #
 # 설치: scripts/setup.sh full / scripts/setup.ps1 -Profile full
 #       또는 직접: pip install -r requirements-full.txt
@@ -13,9 +13,11 @@
 # facebook: playwright(브라우저 자동화 + 인증 context) — 개인 로그인 세션 필수.
 -r adapters/facebook/requirements.txt
 
-# instagram: instaloader — 개인 로그인 세션 사실상 필수(익명 접근 대부분 403).
+# instagram: 기본 경로는 `aside` CLI(로그인된 Aside 브라우저).
+# 아래 instaloader 패키지는 `--collector instaloader` 명시 선택(쿠키 세션 경로)용.
 -r adapters/instagram/requirements.txt
 
-# whisper 전사(core/transcribe.py)와 ffmpeg는 시스템 도구(subprocess 호출)라
-# pip manifest로 표현 불가. GPU(large-v3 권장) 준비물은 docs/08-packaging.md
-# "필요한 것" 섹션 참조 — 이 파일에는 넣을 수 없다.
+# x: gallery-dl은 requirements-lite.txt(tiktok)에 포함되어 있으며 X 로그인 쿠키(X_COOKIES_FILE)가 필요.
+
+# 로컬 전사 도구(core/transcribe.py)와 ffmpeg는 시스템 도구(subprocess 호출)라
+# pip manifest로 표현 불가. 준비물과 설정은 README.md / README.ko.md 및 .env.example 참조.

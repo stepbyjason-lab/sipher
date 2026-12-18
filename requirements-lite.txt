@@ -1,5 +1,5 @@
 # sipher LITE 프로필 — 공개 콘텐츠 + 무료 API OCR만. 개인 로그인 세션 불필요.
-# 대상: 팀원·지인 공유(docs/08-packaging.md 참조). `-r` include로 per-adapter
+# 상세 안내는 README.md / README.ko.md 참조. `-r` include로 per-adapter
 # manifest를 집계한다(DRY — per-adapter requirements.txt가 SSOT, 여기서 재정의 안 함).
 #
 # 설치: scripts/setup.sh(bash) / scripts/setup.ps1(PowerShell)

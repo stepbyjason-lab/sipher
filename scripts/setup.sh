@@ -2,10 +2,10 @@
 # sipher setup — LITE/FULL 프로필 venv + 의존성 설치.
 # 사용법: scripts/setup.sh [lite|full] [--browsers]
 #   lite(기본): 공개 콘텐츠 + 무료 API OCR. 개인 로그인 세션 불필요.
-#   full      : lite + threads/facebook/instagram(로그인 세션 필요) + whisper 권장.
+#   full      : lite + threads/facebook/instagram/x(브라우저 로그인·쿠키 필요) + 로컬 전사 도구 권장.
 #   --browsers: playwright chromium 브라우저 바이너리까지 설치(threads/facebook/web-tier2).
 #
-# 설계 원칙(docs/01-overview.md §10 degrade): 시스템 도구(ffmpeg/whisper/브라우저)가
+# 설계 원칙(정직 degrade): 시스템 도구(ffmpeg/로컬 전사 도구/브라우저)가
 # 없어도 setup은 막지 않는다 — 안내만 하고 종료 시 체크리스트를 출력한다.
 set -euo pipefail
 
@@ -129,14 +129,14 @@ echo ""
 echo "======================================================================"
 echo " sipher setup 완료 (profile=$PROFILE)"
 echo "======================================================================"
-echo "필요한 것 체크리스트 (docs/08-packaging.md 상세):"
-echo "  [ ] GEMINI_API_KEY  — 무료비전 OCR(core/llm_free.py). .env.local에 설정."
-echo "  [ ] ffmpeg          — youtube 포맷 병합/자막 변환 권장(시스템 패키지)."
+echo "필요한 것 체크리스트 (README.ko.md / .env.example 상세):"
+echo "  [ ] GEMINI_API_KEY  — 무료 비전 OCR(core/llm_free.py). .env.local에 설정."
+echo "  [ ] ffmpeg          — youtube/instagram 포맷 병합·자막 변환·오디오 추출 권장(시스템 패키지)."
 if [[ "$PROFILE" == "full" ]]; then
-  echo "  [ ] whisper 전사 도구 — core/transcribe.py, GPU large-v3 권장."
-  echo "  [ ] 로그인 세션      — threads(deep 크롤)/facebook/instagram 필수."
+  echo "  [ ] 로컬 전사 도구  — core/transcribe.py (미설치 시 GROQ_API_KEY 무료 폴백 사용 가능)."
+  echo "  [ ] 로그인 설정     — threads(deep 크롤)/facebook/x(로그인 쿠키) 및 instagram(기본 aside CLI 로그인, 미설치·미로그인 시 --collector instaloader 명시)."
 fi
 echo "  [ ] Google Chrome 또는 playwright chromium — threads/facebook/web-tier2 사용 시 (Chrome 미설치 시 --browsers로 설치)."
 echo ""
 echo "없는 도구는 기능이 막히지 않고 정직 라벨로 degrade됩니다(예:"
-echo "conversion_label=\"skipped_no_tool\"). 자세한 내용은 docs/08-packaging.md 참조."
+echo "conversion_label=\"skipped_no_tool\"). 자세한 내용은 README.ko.md 참조."
