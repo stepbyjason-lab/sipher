@@ -39,8 +39,15 @@ MediaLabel = Literal["none", "downloaded", "download_failed"]
 # video id 재구성은 하지 않는다: threads/instagram과 달리 URL 자체가 gallery-dl의
 # 입력 단위이기 때문).
 _HOST = re.compile(r"^(?:https?://)?(?:www\.|vt\.|vm\.)?tiktok\.com/", re.I)
+# 메타 조회에서 --resolve-json을 쓰는 단축 링크. gallery-dl TiktokVmpostExtractor가 받는 주소의
+# 일부이며, gallery-dl처럼 대소문자를 가린다.
+_SHORT_LINK = re.compile(r"^(?:https?://)?(?:v[mt]\.tiktok\.com|(?:www\.)?tiktok\.com/t)/(?!@)[^/?#]")
 
 _GALLERY_DL: list[str] = [sys.executable, "-m", "gallery_dl"]
+_GALLERY_DL_OPTS: tuple[str, ...] = (
+    "-o", "browser=firefox",
+    "-o", "retry-codes=[403]",
+)
 _DUMP_TIMEOUT = 60
 _DOWNLOAD_TIMEOUT = 180
 
@@ -51,6 +58,10 @@ _EMPTY_META_CAUSES = (
      r"Region locked"),
     ("not_found", "게시물이 없거나 삭제됐다",
      r"Requested \w+ not available|User account could not be found|Requested \w+ could not be found"),
+    ("rate_limited", "TikTok 요청 한도에 걸렸다(HTTP 429) — 잠시 후 다시 시도할 만하다",
+     r"HttpError: '429 Too Many Requests'"),
+    ("blocked", "TikTok 접근이 차단됐다(HTTP 403) — 일시적 봇 차단일 수 있어 잠시 후 다시 시도할 만하다",
+     r"HttpError: '403 Forbidden'"),
     ("challenge", "TikTok 봇 확인(JS 챌린지)을 넘지 못했다 — 일시적일 수 있어 다시 시도할 만하다",
      r"Failed to solve JavaScript challenge|Failed to retrieve rehydration data"),
     ("unknown", "gallery-dl이 알려진 원인을 남기지 않았다", None),
@@ -125,9 +136,23 @@ def _run(args: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
     return cp
 
 
+def _empty_meta_error(log_text: str | None) -> GalleryDlError:
+    """쓸 메타가 없을 때의 오류. 원인은 log_text에서 분류한다."""
+    kind, description, evidence = _empty_meta_cause(log_text)
+    return GalleryDlError(
+        "gallery-dl 메타가 비어있음(비공개/삭제/차단된 URL일 수 있음)"
+        f": {kind} — {description} (gallery-dl: {evidence})"
+    )
+
+
 def _dump_json(canonical_url: str) -> dict:
-    """`--dump-json`으로 메타만 조회(다운로드 없음). 실패 시 GalleryDlError."""
-    cp = _run(["--dump-json", "--", canonical_url], timeout=_DUMP_TIMEOUT)
+    """메타만 JSON으로 조회(다운로드 없음). 실패 시 GalleryDlError."""
+    # 기본은 --dump-json. 단축 링크만 --resolve-json으로 중간 주소를 따라간다
+    # (모든 주소에 쓰면 프로필 주소가 게시물 목록까지 넘어간다).
+    json_flag = "--resolve-json" if _SHORT_LINK.match(canonical_url) else "--dump-json"
+    # gallery-dl은 429에서 기본 60초를 기다려 _DUMP_TIMEOUT에 먼저 걸린다. 메타 조회만 바로 실패시킨다.
+    cp = _run([*_GALLERY_DL_OPTS, "-o", "sleep-429=0", json_flag, "--", canonical_url],
+              timeout=_DUMP_TIMEOUT)
     if cp.returncode != 0:
         tail = (cp.stderr or "").strip()[-600:]
         if "No module named" in tail and "gallery_dl" in tail:
@@ -140,29 +165,31 @@ def _dump_json(canonical_url: str) -> dict:
     # gallery-dl dump-json은 [[kind, payload], ...] 형태(kind=2는 미디어 항목,
     # round-09 spike로 실측 확인). 첫 미디어 항목의 payload를 사용한다.
     if not isinstance(data, list) or not data:
-        kind, description, evidence = _empty_meta_cause(cp.stderr)
-        raise GalleryDlError(
-            "gallery-dl 메타가 비어있음(비공개/삭제/차단된 URL일 수 있음)"
-            f": {kind} — {description} (gallery-dl: {evidence})"
-        )
-    entry = next((item for item in data if isinstance(item, list) and len(item) >= 2
-                  and isinstance(item[1], dict) and item[1].get("desc") is not None), None)
-    if entry is None:
+        raise _empty_meta_error(cp.stderr)
+    entries = [item for item in data if isinstance(item, list) and len(item) >= 2
+               and isinstance(item[1], dict)]
+    # kind=-1은 gallery-dl이 예외를 적은 오류 항목({error, message})이며 게시물이 아니다(rc는 0).
+    errors = [item[1] for item in entries if item[0] == -1]
+    payloads = [item[1] for item in entries if item[0] != -1]
+    payload = next((p for p in payloads if p.get("desc") is not None), None)
+    if payload is None:
         # desc 필드가 없어도(예: 슬라이드쇼 세부 payload) 첫 dict payload를 폴백으로 사용.
-        entry = next((item for item in data if isinstance(item, list) and len(item) >= 2
-                      and isinstance(item[1], dict)), None)
-    if entry is None:
+        payload = next(iter(payloads), None)
+    if payload is None:
+        if errors:
+            raise _empty_meta_error("\n".join(
+                [cp.stderr or "", *(f"{e.get('error')}: {e.get('message')}" for e in errors)]))
         raise GalleryDlError("gallery-dl 메타 구조가 예상과 다름(payload dict를 찾을 수 없음)")
-    return entry[1]
+    return payload
 
 
 def _download(canonical_url: str, out_dir: str) -> list[str]:
-    """실제 미디어 다운로드. --dump-json은 다운로드하지 않으므로 별도 호출.
+    """실제 미디어 다운로드. 메타 JSON 조회는 다운로드하지 않으므로 별도 호출.
 
     다운로드된 파일 목록은 gallery-dl 표준 출력(각 줄에 저장 경로)에서 파싱한다.
     실패해도 예외를 올리지 않고 빈 리스트를 반환(media_label로 상위에서 판별).
     """
-    cp = _run(["-d", out_dir, "--", canonical_url], timeout=_DOWNLOAD_TIMEOUT)
+    cp = _run([*_GALLERY_DL_OPTS, "-d", out_dir, "--", canonical_url], timeout=_DOWNLOAD_TIMEOUT)
     if cp.returncode != 0:
         _log.warning("tiktok: 다운로드 실패(rc=%s): %s", cp.returncode, (cp.stderr or "")[-400:])
         return []
@@ -185,10 +212,10 @@ def _download(canonical_url: str, out_dir: str) -> list[str]:
 def fetch(url: str, *, media_dir: str | Path | None = None, download: bool = False) -> dict:
     """단일 TikTok 영상 URL → 정규화 JSON dict.
 
-    - `python -m gallery_dl --dump-json <url>`로 메타(desc/작성자/통계) 조회(항상
-      실행 — 다운로드 없이도 캡션·메타는 얻는다).
+    - `python -m gallery_dl --dump-json <url>`(단축 링크만 `--resolve-json`)로 메타
+      (desc/작성자/통계) 조회(항상 실행 — 다운로드 없이도 캡션·메타는 얻는다).
     - download=True면 별도로 `-d media_dir <url>`을 실행해 실제 파일을 받는다
-      (--dump-json은 다운로드하지 않으므로 두 번 호출 — gallery-dl 자체 계약).
+      (메타 JSON 조회는 다운로드하지 않으므로 두 번 호출 — gallery-dl 자체 계약).
     - 첫 댓글 수집은 하지 않는다(비목표 — round-09 contract).
 
     보안 경고(trusted input): media_dir은 로컬 사용자가 지정하는 신뢰 입력이다.
@@ -206,7 +233,7 @@ def fetch(url: str, *, media_dir: str | Path | None = None, download: bool = Fal
 
 
 def normalize(payload: dict, *, source: str, media_paths: list[str], downloaded: bool) -> dict:
-    """gallery-dl `--dump-json` payload(단일 항목) → sipher 정규화 스키마. 공개 API.
+    """gallery-dl 메타 JSON payload(단일 항목) → sipher 정규화 스키마. 공개 API.
 
     round-09 spike로 실측한 실제 키: desc(캡션), createTime(UNIX epoch), id,
     stats/statsV2(diggCount/commentCount/playCount/shareCount/collectCount),

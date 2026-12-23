@@ -2,7 +2,12 @@
 
 # Sipher
 
-> **현재 공개 버전: v0.1.10**
+> **현재 공개 버전: v0.1.11**
+>
+> **v0.1.11에서 바뀐 점**
+> - TikTok: 간헐적인 `403`을 자동으로 다시 시도하고, 공유용 단축 링크를 받으며, 실패 이유를 오류에 정확히 적습니다.
+> - Facebook: 릴스(`/reel/<번호>`)와 그룹 글(`/groups/<그룹>/permalink/<번호>`) 주소로도 글을 수집하고, 릴스의 설명과 작성자 이름도 본문에 담습니다.
+> - 설치: `setup.ps1`이 Windows 기본 PowerShell 5.1에서 돌고, 직접 설치해야 하는 도구를 [따로 설치할 것](#따로-설치할-것) 표에 모았습니다.
 
 **아무 URL이나 파일을 던지면 — 깨끗하게 정규화된 콘텐츠로 돌려줍니다.**
 
@@ -39,8 +44,8 @@ Sipher는 **딱 하나의 규칙**으로 이걸 없앱니다: **URL만 주면 �
 - **deterministic-first, $0.** 타이핑된 글은 페이지에서 바로 읽고(무료), 이미지
   속 글은 무료 비전 OCR 앙상블, 음성/영상은 로컬 전사 → 무료 Groq 폴백.
   무거운 AI조차 무료가 기본값 — 아래 "무료 AI 스택" 참조.
-- **정직한 라벨.** 모든 결과에 실제로 무슨 일이 있었는지 라벨이 붙습니다 —
-  `done`·`partial`·`fetch_failed`·`skipped_no_tool`. 조용한 실패도, 건너뛴 단계를
+- **정직한 라벨.** 모든 결과의 `meta`에 실제로 무슨 일이 있었는지 라벨이
+  붙습니다(`--json`으로 봅니다) — `done`·`partial`·`fetch_failed`·`skipped_no_tool`. 조용한 실패도, 건너뛴 단계를
   "성공"이라 속이는 일도 없습니다.
 - **얇은 라우터, 재구현 아님.** 검증된 도구들을 묶을 뿐, 스크래핑을 새로 짜지 않습니다.
 
@@ -54,9 +59,9 @@ Sipher의 AI 보강은 **유료 키 없이 끝까지 돌아가도록** 설계됐
 | 단계 | 동작 방식 | 비용 |
 |---|---|---|
 | 본문·댓글 추출 | 결정적 파싱 — LLM 안 씀, 페이지에서 바로 읽음 | 무료 |
-| 이미지 OCR | `.env.local`의 **writer/judge 로스터**(`OCR_CANDIDATES`/`OCR_JUDGES`, `provider:model` 목록 — 코드에 내장된 로스터는 없음). 살아 있는 첫 writer가 후보 하나를 만들고, 살아 있는 첫 judge가 이미지를 직접 보며 그 후보를 교정 — 검증 안 된 결과 없음, 다수결 없음. 무료 비전 provider(예: Google AI Studio writer + NVIDIA NIM 또는 Google judge, `.env.example` 참조)를 직접 설정 | 무료 티어 |
-| 음성/영상 전사 | **로컬 우선**: 로컬 음성 전사 도구 → **무료 폴백**: Groq 무료 전사(한도 시 무료 버킷 자동 전환). 영상은 ffmpeg로 오디오만 추출해 업로드 | 로컬 / 무료 티어 |
-| 유료 폴백 | 설정된 무료 writer가 전부 소진된 뒤에만 고려됨. `OCR_PAID_FALLBACK`과 해당 모델 환경변수(필수, 내장 기본값 없음, `.env.example` 참조)를 직접 설정해야 켜짐. 결과도 `OCR_JUDGES`를 거침 | 옵트인 |
+| 이미지 OCR | `.env.local`의 **writer/judge 로스터**(`OCR_CANDIDATES`/`OCR_JUDGES`, `provider:model` 목록 — 코드에 내장된 로스터는 없음). 살아 있는 첫 writer가 후보 하나를 만들고, 살아 있는 첫 judge가 이미지를 직접 보며 그 후보를 교정 — 검증 안 된 결과 없음, 다수결 없음. provider는 `google`(Google AI Studio)과 `nim`(NVIDIA NIM) 두 가지이며, API 키와 두 목록을 모두 채워야 OCR이 돌아갑니다(`.env.example` 참조) | 무료 티어 |
+| 음성/영상 전사 | **로컬 우선**: 로컬 음성 전사 도구([따로 설치할 것](#따로-설치할-것)) → **무료 폴백**: Groq 무료 전사(한도 시 무료 버킷 자동 전환). 영상은 `ffmpeg`로 오디오만 추출해 업로드하므로 `ffmpeg`가 필요하고, 추출한 오디오가 25MB 이하여야 합니다 | 로컬 / 무료 티어 |
+| 유료 폴백 | 설정된 무료 writer가 전부 소진된 뒤에만 고려됨. `OCR_PAID_FALLBACK`·`ANTHROPIC_API_KEY`와 모델 환경변수(필수, 내장 기본값 없음, `.env.example` 참조)를 직접 설정해야 켜짐. 결과도 `OCR_JUDGES`를 거침 | 옵트인 |
 
 - 무료 한도가 소진되면 조용히 과금되는 대신 **정직한 skip/degrade 라벨**을 남깁니다.
 - NVIDIA NIM 키는 [build.nvidia.com](https://build.nvidia.com)에서 카드 등록 없이 무료 발급.
@@ -67,24 +72,24 @@ Sipher의 AI 보강은 **유료 키 없이 끝까지 돌아가도록** 설계됐
 
 | 소스 | 얻는 것 |
 |---|---|
-| **Threads** | 본문·원글 작성자 후속글·접힌 rich-text 카드를 기본 수집. 원글 작성자 후속글은 출처 시각이 있을 때 작성자의 실제 게시 시간순으로 반환. continuation은 stderr progress를 내며 45초 예산 뒤에도 확보분을 정직한 `partial` 결과로 반환. 타인 댓글은 `--all-comments`, 조건부 deep 크롤은 `--auto`, 전체 reply tree는 `--deep`으로 명시. |
-| **YouTube** | 설명·메타·미디어, `--from-start`(라이브 처음부터), 라이브 채팅 replay, (옵션) 자막·댓글. |
-| **Facebook** | 본문, **풀사이즈 사진**(라이트박스 우회 + 숨은 `+N`장), 영상, **댓글 본문**(정직한 신뢰도 라벨). `meta.post_kind`(`reel`·`video`·`post`, 주소로 정함)와 `meta.post_video_count`(게시물 자체에 든 영상 수, 모르면 `null`)로 사진 글과 영상 글을 가릅니다 — `meta.video_count`는 여전히 추천 영상까지 포함해 페이지가 불러온 영상을 모두 셉니다. 릴스는 영상 트랙 전체(가장 높은 화질)와 음성 트랙을 따로 받습니다. 이 방식은 릴스 주소(`/reel/<id>`)에만 쓰이고, 그 밖의 DASH 영상(`/videos/`·`/watch`)은 아직 받지 못합니다. |
-| **Instagram** | 캡션·첫 댓글·원본 사진/릴스·메타. **기본 경로(`--collector aside`)**: 로그인된 Aside 브라우저로 읽기 전용 수집 + 쿠키 없는 원본 미디어 1회 내려받기(분리된 영상·음성은 `ffmpeg` 무손실 결합). 단일 게시물·릴스 URL 1건만 허용하며 어댑터 자체 3종 제한(동시 1건 잠금·최소 간격·시간당 상한, 초과 시 대기열·쿠키 전환 없이 재시도 시각 안내)을 적용하고 첫 경고·로그인·차단 시 즉시 중단합니다. `aside` CLI 설치(`PATH` 또는 `SIPHER_ASIDE_EXE`)와 Instagram 로그인이 필요합니다. **명시 쿠키 경로(`--collector instaloader`)**: `aside`가 미설치·미로그인된 환경에서는 `--collector instaloader`를 직접 지정하세요(직접 지정할 때만 동작, 자동 폴백 없음). **계정 잠김 위험 경고**: 쿠키·세션 기반 요청을 Instagram이 자동화 활동으로 탐지해 계정 경고·로그인 차단·잠금을 걸 수 있으며, 메인테이너도 실제로 계정 경고/잠금을 겪었습니다([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst)의 429 임시 차단·체크포인트 안내 참조). 계정 경고(`feedback_required`·spam·429·checkpoint·로그인 강제) 시 `.sipher-auth/instagram-account-warning.lock`을 남기고 파일을 지울 때까지 세션 요청을 차단합니다. |
-| **TikTok** | 캡션·통계·메타, (옵션) 영상 다운로드. `--collector aside`는 Aside 브라우저로 읽기만 하는 옵트인 수집입니다(미디어는 받지 않음). `PATH`의 `aside` CLI(또는 `SIPHER_ASIDE_EXE`)와 TikTok에 로그인된 브라우저가 필요합니다. **계정당 하루(KST) 2회**까지만 쓰세요 — sipher는 횟수를 세지 않으니 직접 챙겨야 합니다. 로그인·캡차·계정 경고 화면이 나오면 멈춥니다. |
+| **Threads** | 본문·원글 작성자 후속글·접힌 rich-text 카드를 기본 수집. 원글 작성자 후속글은 출처 시각이 있을 때 작성자의 실제 게시 시간순으로 반환. continuation은 stderr progress를 내며 45초 예산 뒤에도 확보분을 정직한 `partial` 결과로 반환. 한 번에 이어 읽는 페이지는 최대 8쪽. 타인 댓글은 `--all-comments`(후속글을 더 찾아가는 단계는 생략), 조건부 deep 크롤은 `--auto`, reply tree까지 따라가는 크롤은 `--deep`(기본 최대 100쪽, `--max-pages`로 조절)으로 명시. |
+| **YouTube** | 설명·챕터·메타·영상·자막 파일, `--from-start`(라이브 처음부터). 한국어·영어 자막이 있으면 글로도 가져옵니다(언어는 `--sub-langs`로 바꾸고, `--no-transcribe`로 끔). 인기순 첫 댓글은 `youtube-comment-downloader`가 있으면 함께 가져오고, 모든 화질을 고르려면 Deno와 `ffmpeg`가 필요합니다([따로 설치할 것](#따로-설치할-것)). 라이브 채팅 replay는 전용 명령으로 받습니다: `python -m adapters.youtube.cli fetch <URL> --with-chat --media-dir DIR`. |
+| **Facebook** | 본문, **풀사이즈 사진**(글에 보이는 사진마다 사진 보기 페이지를 열어 큰 파일로), 영상, **첫 댓글 1개**(`meta.comments_label`로 결과 표시). `+N` 뒤에 접힌 사진은 `--deep`을 주면 사진 묶음 페이지까지 찾아가며, 이때 글 밖의 앨범 사진이 섞일 수 있습니다. 게시물(`/posts/`·`permalink.php`), 그룹 글(`/groups/<그룹>/permalink/<번호>`), 사진, 영상(`/videos/`·`/watch`), 릴스(`/reel/<번호>`), 공유 링크(`/share/…`)를 받습니다. `meta.post_kind`(`reel`·`video`·`post`, 주소로 정함)와 `meta.post_video_count`(게시물 자체에 든 영상 수, 모르면 `null`)로 사진 글과 영상 글을 가릅니다 — `meta.video_count`는 여전히 추천 영상까지 포함해 페이지가 불러온 영상을 모두 셉니다. 릴스는 영상 트랙(페이지가 불러온 트랙 가운데 가장 높은 화질)과 음성 트랙을 따로 받으며, 댓글은 수집하지 못합니다. |
+| **Instagram** | 캡션·첫 댓글·원본 사진/릴스·메타. **기본 경로(`--collector aside`)**: 로그인된 Aside 브라우저로 읽기 전용 수집 + 쿠키 없는 원본 미디어 1회 내려받기(분리된 영상·음성은 `ffmpeg` 무손실 결합). `https://`로 시작하는 단일 게시물(`/p/`)·릴스(`/reel/`·`/reels/`) URL 1건만 허용하며 어댑터 자체 3종 제한(동시 1건 잠금·게시물 간 최소 15초·시간당 최대 10건, 초과 시 대기열·쿠키 전환 없이 재시도 시각 안내)을 적용하고 첫 경고·로그인·차단 시 즉시 중단합니다. `aside` CLI(`PATH` 또는 `SIPHER_ASIDE_EXE`)와 Instagram 로그인이 필요합니다([따로 설치할 것](#따로-설치할-것)). **명시 쿠키 경로(`--collector instaloader`)**: `aside`가 미설치·미로그인된 환경에서는 `--collector instaloader`를 직접 지정하세요(직접 지정할 때만 동작, 자동 폴백 없음). **계정 잠김 위험 경고**: 쿠키·세션 기반 요청을 Instagram이 자동화 활동으로 탐지해 계정 경고·로그인 차단·잠금을 걸 수 있으며, 메인테이너도 실제로 계정 경고/잠금을 겪었습니다([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst)의 429 임시 차단·체크포인트 안내 참조). 계정 경고(`feedback_required`·spam·429·checkpoint·로그인 강제) 시 `.sipher-auth/instagram-account-warning.lock`을 남기고 파일을 지울 때까지 세션 요청을 차단합니다. |
+| **TikTok** | 캡션·통계·메타와 영상, 사진 글이면 사진 전부와 소리. 게시물 주소와 공유용 단축 링크(`vm.tiktok.com`·`vt.tiktok.com`·`tiktok.com/t/…`)를 모두 받습니다. 댓글은 받지 않습니다. `--collector aside`는 Aside 브라우저로 캡션과 화면에 보이는 댓글(최대 20개)을 읽기만 하는 옵트인 수집입니다(미디어는 받지 않고, 단축 링크가 아닌 게시물 주소가 필요함). `PATH`의 `aside` CLI(또는 `SIPHER_ASIDE_EXE`)와 TikTok에 로그인된 브라우저가 필요합니다([따로 설치할 것](#따로-설치할-것)). **계정당 하루(KST) 2회**까지만 쓰세요 — sipher는 횟수를 세지 않으니 직접 챙겨야 합니다. 로그인·캡차·계정 경고 화면이 나오면 멈춥니다. |
 | **X** | 원글 본문, 작성자가 이어 쓴 글(`author_thread[]`), 인용한 포스트(`quoted[]` — 인용 아티클은 제목·표지·이미지까지), 저자 대댓글과 타인 답글(`comments[]`, 항목마다 `kind` 표시), 원본 해상도 사진·영상. 게시 시각은 `created_at_utc`(ISO 8601 UTC, 모르면 `null`)로 싣고, `media_files[]` 항목마다 `origin`(`self`·`quoted:<id>`·`comment:<id>`)을 붙여 인용 글이나 답글의 이미지를 원글 것으로 읽지 않게 합니다. **X 로그인 쿠키 필수**(`X_COOKIES_FILE`, 아래 "로그인 파일" 참조) — 없으면 빈 성공이 아니라 `AuthRequired` 오류로 알립니다. `--max-replies N`(기본 100)은 타인 답글에만 상한을 겁니다. |
-| **네이버 블로그** | 모바일 API 목록 + 본문 + 메타 + 원본 해상도 이미지. (순수 표준 라이브러리 — 무의존.) |
-| **일반 웹 아티클** | 7개 플랫폼에 안 걸리는 모든 것의 범용 폴백. 2-tier: 빠른 정적 fetch → SSR 껍데기면 JS 렌더 브라우저. SSRF 방어 내장. |
-| **로컬 파일** | PDF/DOCX/PPTX/XLSX/CSV/이미지/음성/영상 → 문서 변환 + OCR + 전사로 텍스트화. |
+| **네이버 블로그** | 글 한 건의 본문·메타와, 네이버가 내주는 가장 큰 크기의 이미지(본문 사진은 가로 966px까지, 첨부·배너는 원본). 댓글은 받지 않습니다. 블로그 전체는 `python -m adapters.naver_blog.cli scrape <블로그 ID>`로 받습니다. (순수 표준 라이브러리 — 무의존.) |
+| **일반 웹 아티클** | 7개 플랫폼에 안 걸리는 모든 것의 범용 폴백. 2-tier: 빠른 정적 fetch → SSR 껍데기면 JS 렌더(Google Chrome 또는 Playwright Chromium 필요, [따로 설치할 것](#따로-설치할-것)). SSRF 방어 내장. |
+| **로컬 파일** | 문서(PDF·DOCX·PPTX·XLS·XLSX·CSV·TXT·MD)는 글을 뽑고, 이미지(JPG·PNG·WEBP·GIF·BMP)는 OCR, 음성·영상(MP3·M4A·WAV·AAC·OGG·MP4·MOV·MKV·WEBM)은 전사합니다. 문서 안의 그림이나 스캔한 PDF에는 OCR을 하지 않으니 이미지로 바꿔 넣으세요. |
 
 ### 스마트 자동 추출(기본 ON) 및 보강 제어
 
-- `--smart`(기본 ON) / `--no-smart` — 기본 실행만으로 미디어 다운로드·OCR·전사·첫 댓글(지원 플랫폼)을 자동 시도합니다. 자동 보강을 끄고 개별 플래그로만 켜려면 `--no-smart`를 씁니다.
+- `--smart`(기본 ON) / `--no-smart` — 기본 실행만으로 미디어 다운로드·OCR·전사·첫 댓글(지원 플랫폼)을 자동 시도합니다. 자동 보강을 끄고 `--download`·`--ocr`·`--transcribe`로 골라 켜려면 `--no-smart`를 씁니다. 로컬 음성·영상 파일은 `--no-smart`에서도 전사하므로, 끄려면 `--no-transcribe`를 주세요.
 - `--ocr` / `--no-ocr` — 이미지 속 텍스트 추출 강제 켜기/끄기. 설정된 writer 하나가 후보를 만들고 설정된 judge가
-  이미지와 대조해 교정한다(NIM 키 없으면 judge 로스터가 Google 항목으로 폴백) — 로스터
+  이미지와 대조해 교정한다(NIM 키가 없으면 judge 로스터에 적은 Google 항목을 쓴다) — 로스터
   구성은 위 "무료 AI 스택" 참조.
 - `--transcribe` / `--no-transcribe` — 음성/영상 전사 강제 켜기/끄기. 로컬 전사 우선, 없거나 실패하면 **무료 Groq
-  전사로 자동 폴백** — GPU 없는 머신도 Groq 키 하나로 전사 가능.
+  전사로 자동 폴백** — GPU 없는 머신도 Groq 키와 `ffmpeg`만으로 전사 가능. 이때 오디오가 Groq로 전송됩니다.
 
 ### 이미지가 주인 게시물: 배경음은 전사하지 않는다
 
@@ -100,6 +105,8 @@ Instagram·Facebook·TikTok의 사진 게시물·카드뉴스·carousel에는 �
 `meta.transcript_label`은 오디오가 어떻게 됐는지 알려 주므로, 전사가 비어 있어도 이유가 모호하지
 않습니다. `done`·`partial`·`failed`와 건너뜀 라벨 외에 다음 값이 있습니다.
 
+- `none` — 전사할 음성·영상이 없습니다.
+- `not_downloaded` — 게시물에 영상이 있지만 파일을 받지 못했습니다.
 - `no_audio` — 받은 영상 전부에 오디오 트랙이 없습니다. 전사기를 부르지 않고, 해당 파일 경로는
   `meta.no_audio_paths`에 담깁니다. 일부 영상만 소리가 없으면 그 파일은 개수에서 빼고 나머지로
   라벨을 정합니다.
@@ -119,7 +126,8 @@ Instagram·Facebook·TikTok의 사진 게시물·카드뉴스·carousel에는 �
 `backend`, `no_speech`, `dropped`(뺀 구간 수), `segments`. Groq가 구간별 신호
 (`no_speech_prob`·`avg_logprob`·`compression_ratio`)를 돌려주면, 신호가 말 없음으로 가리킨
 구간은 전사 글에서 빠지고 `segments`에 `dropped: true`와 그 구간의 글로 남아 필요하면 되살릴 수
-있습니다. 응답에 쓸 만한 신호가 없으면 아무것도 빼지 않고 `segments`는 `null`입니다.
+있습니다. 말 없는 구간에 자주 잘못 찍히는 문구(「감사합니다」·「다음 영상에서 만나요」)도 신호가 뒷받침할
+때 같은 방식으로 빼고 `drop_reason: "hallucination_phrase"`를 붙입니다. 응답에 쓸 만한 신호가 없으면 아무것도 빼지 않고 `segments`는 `null`입니다.
 로컬 백엔드에는 구간별 신호가 없습니다. 대신 `.srt`가 있으면 묶음 반복(같은 글이 3구간 이상,
 구간 평균 0.2초 미만 — 첫 구간만 남김)만 빼고, `segments`에 모든 구간을 싣습니다. 뺀 구간에는
 `drop_reason: "repeat_burst"`가 붙습니다. `.srt`가 없거나 모양이 어긋나면 아무것도 빼지 않고
@@ -157,10 +165,13 @@ OCR이 실패한 이미지가 있으면 `meta.ocr_errors`에 실패한 이미지
 - **TikTok** — gallery-dl이 메타를 비워 돌려주면, 오류는 원래 문장을 그대로 두고 gallery-dl이
   남긴 원인을 덧붙입니다: `: <kind> — <설명> (gallery-dl: <근거 줄>)`. `kind`는
   `content_restricted`(로그인 필요 또는 공개 범위 제한), `region_locked`, `not_found`(없거나
-  삭제됨), `challenge`(TikTok 봇 확인을 넘지 못함 — 일시적일 수 있어 다시 시도할 만함),
+  삭제됨), `rate_limited`(요청 한도에 걸림, HTTP 429 — 잠시 뒤 다시 시도), `blocked`(접근이
+  차단됨, HTTP 403 — 잠시 뒤 다시 시도), `challenge`(TikTok 봇 확인을 넘지 못함 — 일시적일 수
+  있어 다시 시도할 만함),
   `unknown`(gallery-dl이 알려진 원인을 남기지 않음) 중 하나입니다.
 - **유료 폴백 동의 질문** — 설정된 무료 writer가 모두 소진되면 대화형 터미널에서 유료
-  폴백을 쓸지 한 번 묻습니다. 60초 안에 답이 없으면 "아니오"로 보고 다음으로 넘어가며,
+  폴백을 쓸지 `[y/N/always]`로 한 번 묻습니다. `y`는 이번 실행에만 쓰고, `always`는
+  `.env.local`에 설정을 저장해 다음부터 묻지 않고 유료 폴백을 씁니다. 60초 안에 답이 없으면 "아니오"로 보고 다음으로 넘어가며,
   같은 프로세스에서는 다시 묻지 않습니다.
 
 ### Threads 진행 상태와 partial 결과
@@ -168,7 +179,8 @@ OCR이 실패한 이미지가 있으면 `meta.ocr_errors`에 실패한 이미지
 Threads 진행 event는 **stderr** JSON Lines로 나오고 stdout에는 최종 Markdown 또는 JSON만
 나옵니다. `meta.author_thread.resolution.status == "partial"`은 수집 실패가 아닙니다.
 root와 확보된 원글 작성자 후속글은 유효하며, continuation 시간 예산 안에 해소되지 않은 범위는
-`partial_reason`과 `unresolved_candidates`로 확인합니다.
+`partial_reason`과 `unresolved_candidates`로 확인합니다. `--deep` 크롤이 도는 동안에는 stderr에
+JSON Lines와 함께 사람이 읽는 진행 막대도 나옵니다.
 
 Python 호출자는 `core.fetch()` 또는 `adapters.threads.fetch()`에 `progress=callback`을 넘겨
 같은 lifecycle event dict를 직접 받을 수 있습니다.
@@ -189,7 +201,7 @@ Threads 결과는 각 게시물의 원래 게시 시각을 `created_at_utc`(ISO 
 ### 제한된 Threads 글
 
 어떤 Threads 글은 로그인하지 않은 브라우저에 글 대신 「This content isn't available to everyone」
-화면을 보여 줍니다. sipher는 이 화면을 알아보고, 「root 포스트를 찾지 못함」이라는 뭉뚱그린 오류 대신
+화면을 보여 줍니다. sipher는 기본 수집과 `--auto`에서 이 화면을 알아보고, 「root 포스트를 찾지 못함」이라는 뭉뚱그린 오류 대신
 `root_not_found: content_restricted`로 멈춥니다(진행 이벤트 `collection_failed`,
 `reason: content_restricted`). 로그인이 필요할 수 있습니다. 쿠키 파일(`THREADS_COOKIES_FILE`,
 `python -m adapters.threads.threads_scraper_v2 --login`으로 만듭니다 — 아래 "로그인 파일" 참조)을
@@ -206,12 +218,12 @@ Threads 결과는 각 게시물의 원래 게시 시각을 `created_at_utc`(ISO 
 |---|---|---|
 | **Threads** | [vdite/threads-scraper](https://github.com/vdite/threads-scraper) (MIT) fork | [우리 fork](https://github.com/stepbyjason-lab/threads-scraper)에서 3건 수정: 미디어 추출·다운로드, 대상 스레드 스코핑(추천 피드 오염 제거), fast/deep 티어 디스패처. sipher는 rich-text·원글 작성자 continuation·progress·정직한 partial 결과를 더하며, 전체 토론 수집은 명시 opt-in. |
 | **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) | 얇은 래퍼 — `--from-start`·라이브 채팅 replay 결선과 정규화만 자체 |
-| **Facebook** | **저자가 직접 제작** | 라이트박스 우회 풀사이즈 사진·숨은 `+N`장·댓글 수집 — 공개 대체재가 없어 직접 만듦 |
+| **Facebook** | **저자가 직접 제작** | 풀사이즈 사진 회수, `--deep` 사진 묶음 확장, 릴스 영상·음성, 첫 댓글 수집 |
 | **Instagram** | Aside 브라우저 CLI(기본, 읽기 전용) / [instaloader](https://github.com/instaloader/instaloader) (MIT, `--collector instaloader` 명시 선택) | 읽기 전용 Aside 수집 + 무쿠키 원본 미디어 1회 내려받기(`ffmpeg` 무손실 DASH 결합) + 자체 3종 제한·즉시 중단; 명시 `instaloader` 쿠키 경로 + 정직한 access 라벨·경고 잠금 계층은 자체 |
 | **TikTok** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | subprocess 경계로 호출(코드 비결합) |
 | **X** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | TikTok과 같은 subprocess 경계 호출. 대화를 본문·저자 이어쓰기·인용 포스트·답글로 가르는 로직, 답글 상한, 쿠키 오류 처리는 자체 |
-| **네이버 블로그** | **저자가 직접 제작** | 순수 표준 라이브러리(무의존) — 모바일 API + 원본 해상도 이미지 |
-| **일반 웹** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, 무수정 vendored) | Tier1(WAF 그리드·SSRF 방어)은 engine 그대로. Tier2 JS-render와 자동 승격은 자체 |
+| **네이버 블로그** | **저자가 직접 제작** | 순수 표준 라이브러리(무의존) — 모바일 API + 네이버가 내주는 가장 큰 크기의 이미지 |
+| **일반 웹** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, vendored) | Tier1(WAF 그리드·SSRF 방어)은 engine을 쓰고 출력 인코딩과 yt-dlp 호출만 수정. Tier2 JS-render·자동 승격은 자체 |
 
 vendored 코드는 어댑터 폴더의 `_SOURCE.md`(출처·커밋 SHA·수정 내역)와
 `LICENSE`(원본 전문)로 추적됩니다 — 상세는 [adapters/README.md](adapters/README.md).
@@ -236,10 +248,13 @@ vendored 코드는 어댑터 폴더의 `_SOURCE.md`(출처·커밋 SHA·수정 �
 ```
 
 일부 플랫폼은 이 구조에 키를 더합니다. Threads와 X는 작성자가 이어 쓴 글 `author_thread[]`를,
-X는 인용한 포스트 `quoted[]`도 돌려줍니다. X의 `meta.media_files`에는 받은 파일과,
+X는 인용한 포스트 `quoted[]`도 돌려줍니다. 댓글의 좋아요 수는 YouTube에서 `votes`, Instagram 기본 경로에서
+`likes_count`에 들어갑니다. X의 `meta.media_files`에는 받은 파일과,
 확인 가능한 경우 실측 `width`/`height`가 담깁니다.
 
 기본은 사람이 읽는 Markdown, `--json`으로 기계용 구조, `--out FILE`로 파일 저장.
+Markdown에는 본문·댓글·미디어 경로·OCR 글·전사가 들어갑니다. 작성자 후속글(`author_thread[]`)·
+인용 포스트(`quoted[]`)·`meta` 라벨까지 모두 보려면 `--json`을 쓰세요.
 기본 실행은 `--smart`(기본 ON)로 미디어 다운로드·OCR·전사·첫 댓글을 자동 시도하며,
 `--no-smart`·`--no-ocr`·`--no-transcribe`로 끌 수 있고 `--collector aside|instaloader`로
 수집기를 명시할 수 있습니다.
@@ -248,13 +263,15 @@ X는 인용한 포스트 `quoted[]`도 돌려줍니다. X의 `meta.media_files`�
 
 ## 빠른 시작
 
+Python 3.10 이상이 필요합니다.
+
 ```bash
 git clone <repo-url> sipher
 cd sipher
 
 # LITE(기본) 또는 FULL 프로필 — venv 생성 + 의존성 설치
-scripts/setup.sh lite            # bash
-scripts/setup.ps1 -Profile lite  # PowerShell
+bash scripts/setup.sh lite       # bash (Windows는 Git Bash)
+powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile lite  # Windows PowerShell
 
 # 실행
 .venv/bin/python -m core fetch "<URL 또는 파일 경로>"
@@ -265,15 +282,28 @@ scripts/setup.ps1 -Profile lite  # PowerShell
 
 | 프로필 | 어댑터 | 대상 |
 |---|---|---|
-| **LITE** | core + 네이버블로그 + YouTube + TikTok + web | 공개 콘텐츠 + 무료 OCR·전사(Groq 키만으로 GPU 없이). 개인 로그인 세션 불필요 — 공유 쉬움. |
-| **FULL** | LITE + Threads + Facebook + Instagram + X + 로컬 전사 | 브라우저 로그인 세션(X는 로그인 쿠키, Instagram은 기본 `aside` CLI 로그인 또는 명시 `--collector instaloader` 세션)·선택 로컬 GPU 전사 필요. 개인용. |
+| **LITE** | core + 네이버블로그 + YouTube + TikTok + web | 공개 콘텐츠 + 무료 OCR(Google·NIM 키) + 무료 전사(Groq 키, GPU 없이). 개인 로그인 세션 불필요 — 공유 쉬움. |
+| **FULL** | LITE + Threads + Facebook + Instagram + X | 브라우저 로그인 세션 필요(X는 로그인 쿠키, Instagram은 기본 `aside` CLI 로그인 또는 명시 `--collector instaloader` 세션). 개인용. |
 
 Python 의존성은 [requirements-lite.txt](requirements-lite.txt)와
-[requirements-full.txt](requirements-full.txt)에 있습니다. 미디어 처리에는 시스템 `ffmpeg`를
-설치하세요. 선택 도구인 `ffprobe`는 받은 미디어 크기를 잽니다. 브라우저 기반 어댑터에는
-Google Chrome 또는 Playwright Chromium(`python -m playwright install chromium`)이 필요합니다.
-로컬 전사에는 로컬 음성 전사 도구(`WHISPER_TRANSCRIBE_DIR`), Groq 폴백에는 `GROQ_API_KEY`가 필요합니다.
-OCR 제공자와 나머지 API 키 설정은 [.env.example](.env.example)을 참고하세요.
+[requirements-full.txt](requirements-full.txt)에 있고, 설치 스크립트가 함께 설치합니다.
+API 키(OCR 제공자, 전사용 `GROQ_API_KEY` 등) 설정은 [.env.example](.env.example)을 참고하세요.
+
+### 따로 설치할 것
+
+설치 스크립트가 넣지 않는 것만 모았습니다. 쓰려는 기능에 필요한 것만 설치하면 됩니다. 명령은 sipher
+폴더에서 실행하고, venv를 활성화할 필요는 없습니다.
+
+| 이름 | 언제 필요한가 | 설치 방법 | 없으면 |
+|---|---|---|---|
+| **`ffmpeg`**(`ffprobe` 포함) | YouTube 고화질 영상, 영상과 음성이 나뉜 Instagram 릴스, Groq로 영상이나 25MB 넘는 음성을 전사할 때, X 미디어 크기 재기 | Windows: `winget install --id Gyan.FFmpeg -e`<br>macOS: `brew install ffmpeg`<br>Debian·Ubuntu: `sudo apt install ffmpeg`<br>그 밖: [ffmpeg.org](https://ffmpeg.org/download.html) | YouTube는 화질이 낮은 파일 하나로 받거나 영상과 음성이 따로 남습니다. 그런 릴스는 영상 파일을 받지 못하고, 그런 전사는 건너뜁니다. X는 선언된 크기를 씁니다 |
+| **Google Chrome** | 일반 웹의 JS 렌더, Threads, Facebook | [google.com/chrome](https://www.google.com/chrome/)<br>Chrome 대신 Playwright Chromium으로도 됩니다(FULL 설치는 Chrome이 없으면 자동으로 넣음).<br>Windows: `.venv\Scripts\python.exe -m playwright install chromium`<br>macOS·Linux: `.venv/bin/python -m playwright install chromium` | 두 브라우저가 모두 없으면 일반 웹은 정적 페이지만 읽고, Threads와 Facebook은 수집하지 못합니다 |
+| **Deno**(YouTube용 JS 런타임) | YouTube 영상을 모든 화질에서 고를 때([yt-dlp 안내](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) | Windows: `.venv\Scripts\python.exe -m pip install "yt-dlp[default,deno]"`<br>macOS·Linux: `.venv/bin/python -m pip install "yt-dlp[default,deno]"` | 일부 화질이 목록에서 빠집니다. 영상에 따라 내려받지 못할 수도 있습니다 |
+| **`youtube-comment-downloader`** | YouTube 인기순 첫 댓글 | Windows: `.venv\Scripts\python.exe -m pip install youtube-comment-downloader`<br>macOS·Linux: `.venv/bin/python -m pip install youtube-comment-downloader` | 댓글만 빠지고 `meta.comments_label`이 `"fetch_failed"`가 됩니다 |
+| **Aside 브라우저와 `aside` CLI** | Instagram 기본 수집, TikTok `--collector aside` | 브라우저(macOS·Windows): [aside.com/download](https://aside.com/download)<br>CLI: Aside의 `Settings > Developers`에서 설치하거나 [공식 안내](https://docs.aside.com/help/developers)의 명령을 씁니다<br>그다음 Aside에서 Instagram·TikTok에 로그인합니다 | Instagram은 오류로 끝납니다. `--collector instaloader`를 직접 지정할 수 있습니다. TikTok 기본 수집은 그대로 됩니다 |
+| **Instagram 세션 파일** | Instagram `--collector instaloader`(계정 경고 위험은 아래 「알려진 한계」 참조). 패키지는 FULL에 들어 있습니다 | Windows: `.venv\Scripts\python.exe -m instaloader --login <사용자이름> --sessionfile .sipher-auth/instagram-session`<br>macOS·Linux: `.venv/bin/python -m instaloader --login <사용자이름> --sessionfile .sipher-auth/instagram-session`<br>그다음 `.env.local`에 `INSTAGRAM_SESSION_FILE=.sipher-auth/instagram-session` | 이 수집 방식을 쓸 수 없습니다 |
+| **`browser_cookie3`** | Facebook `--auth-mode browser`(설치된 브라우저의 쿠키를 읽는 방식) | Windows: `.venv\Scripts\python.exe -m pip install browser_cookie3`<br>macOS·Linux: `.venv/bin/python -m pip install browser_cookie3` | 이 로그인 방식만 오류로 끝납니다. 다른 로그인 방식은 그대로 됩니다 |
+| **로컬 전사 도구**(Windows 전용) | 음성을 Groq로 보내지 않고 이 PC에서 전사할 때 | sipher가 제공하는 설치본은 없습니다. 직접 준비한 폴더에 `.venv\Scripts\python.exe`와 `transcribe.py`를 두고, 그 경로를 `.env.local`의 `WHISPER_TRANSCRIBE_DIR`에 적습니다. `transcribe.py`는 `<파일> --lang <언어 또는 auto> --outdir <폴더>`를 받아 그 폴더에 `<파일 이름>.txt`(UTF-8)를 써야 합니다 | `GROQ_API_KEY`가 있으면 Groq로 전사하고, 없으면 건너뜁니다 |
 
 ### 로그인 파일
 
@@ -320,7 +350,7 @@ python -m core fetch "https://x.com/someone/status/XXXX" --json
 
 파이프라인은 **언어 중립**이며 사용자에게 자동으로 맞춰집니다:
 
-- **첫 실행 시 OS locale을 자동 감지**해 `.env.local`에 `SIPHER_LANG`으로
+- **OCR을 처음 실행할 때 OS locale을 자동 감지**해 `.env.local`에 `SIPHER_LANG`으로
   저장합니다 — 언제든 직접 수정 가능(예: `SIPHER_LANG=en`, `ja`, `ko`).
 - 비전 OCR이 이 설정을 따릅니다. 한국어는 한국어 전용 프롬프트, 그 외 언어는
   언어중립 프롬프트를 씁니다.
@@ -341,11 +371,15 @@ python -m core fetch "https://x.com/someone/status/XXXX" --json
   문서에서도 짧은 시간 안에 자주 재실행하면 429 임시 차단(*"prone to cause a 429"*, *"temporary
   ban"*)이 생기기 쉽고, 인증 활동이 의심되면 체크포인트(*"Instagram suspects authentication
   activity on your account"*)가 뜰 수 있다고 안내합니다([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst), MIT).
-- **TikTok 간헐적 `403 Forbidden`**: 기본 `gallery-dl` 경로에서 익명 요청 시 간헐적으로
-  `403 Forbidden` 오류가 발생할 수 있습니다. `--collector aside`를 읽기 전용 대안으로 선택할 수
-  있으나 미디어는 받지 않으며 계정당 하루(KST) 2회 한도를 직접 관리해야 합니다.
-- **YouTube 댓글 수집 실패**: 영상·자막·전사는 정상 동작하나 선택 댓글 수집이 실패해
-  `meta.comments_label: "fetch_failed"`로 기록될 수 있습니다.
+- **Facebook 주소와 길이**: 릴스는 영상과 음성을 두 파일로 저장하고, 댓글은
+  수집하지 못합니다. `fb.watch`·`fb.com` 주소는 받지 않습니다. `facebook.com` 주소나 글의
+  「공유」에서 복사한 링크(`/share/…`)를 넣으세요. `/videos/`·`/watch` 영상 가운데 영상과 음성이
+  조각으로 나뉘어 오는(DASH) 것은 내려받지 못합니다. 본문은 앞 5,000자까지, 사진은 80장까지 받습니다.
+- **TikTok `403 Forbidden`**: 기본 `gallery-dl` 경로는 403을 만나면 자동으로 다시 시도합니다. 그래도
+  막히면 `blocked` 오류로 끝나니 잠시 뒤 다시 실행하세요. `--collector aside`를 읽기 전용 대안으로
+  선택할 수 있으나 미디어는 받지 않으며 계정당 하루(KST) 2회 한도를 직접 관리해야 합니다.
+- **YouTube 댓글**: `youtube-comment-downloader`가 없거나([따로 설치할 것](#따로-설치할-것)) 조회가 막히면
+  `meta.comments_label`이 `"fetch_failed"`가 됩니다. 영상과 설명 등 나머지 결과는 그대로 돌려줍니다.
 - **다중 이미지 OCR 외부 판정기 지연**: 외부 무료 비전 판정기(judge)가 HTTP 오류(예: 410·503)나
   시간 초과를 반환하면 이미지가 여러 장(예: 8~9장)인 게시물에서 크게 지연되거나
   `OCR_POST_DEADLINE`에 걸릴 수 있습니다. 본문과 미디어만 필요할 때는 `--no-ocr`를 사용하세요.

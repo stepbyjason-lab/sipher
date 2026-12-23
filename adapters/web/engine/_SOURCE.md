@@ -6,9 +6,10 @@
 - **클론 커밋 SHA:** `3a2f6c8563c2a5c329c586f225ba68b0241ff227`
   (`docs(readme): add MIT License section to all 5 language READMEs`, 2026-06-28)
 - **설치일:** 2026-07-02
-- **이식 방식:** vendored as-is — **무수정 원칙**. `engine/` 하위 전체 파일(`.py` ·
+- **이식 방식:** `engine/` 하위 전체 파일(`.py` ·
   `waf_profiles.yaml` · `templates/` · `tests/`)을 그대로 복사, `__pycache__`만 제외.
-  코드 리팩터·로직 변경 없음(`diff -rq`로 소스와 바이트 동일 확인 완료).
+- **이식 뒤 수정한 것:** 두 파일뿐이다. `executor.py`는 node 출력을 UTF-8로 읽고, `phase0.py`는
+  yt-dlp를 현재 파이썬의 모듈로 호출하며 그 출력을 UTF-8로 주고받는다. 나머지는 원본 그대로다.
 - **가져오지 않은 것(의도적 제외):** 리포 루트의 `setup/`(설치 스크립트) ·
   `SKILL.md`(에이전트 스킬 래퍼) · `references/` · 다국어 `README.*.md` · `assets/`
   — sipher는 `engine/`의 순수 코드 경로(`--no-playwright` 상당, Python import)만
@@ -25,7 +26,7 @@
 - **라이선스 의무:** MIT는 재배포 시 저작권 고지 + permission notice 동봉을 요구 →
   `adapters/web/engine/LICENSE`에 원본 MIT 전문(© 2026 fivetaku) 동봉 완료.
 
-## 벤더 코드 특징 (수정 없이 그대로 활용 — 참고용 요약)
+## 벤더 코드 특징 (참고용 요약)
 
 - `engine/safety.py` — SSRF 방어(private/loopback/link-local/reserved/metadata IP
   차단, DNS-rebinding 방어, 리다이렉트 매 hop 재검증). sipher web 어댑터는 이를 1차

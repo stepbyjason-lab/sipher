@@ -3,7 +3,7 @@
 # 사용법: scripts/setup.sh [lite|full] [--browsers]
 #   lite(기본): 공개 콘텐츠 + 무료 API OCR. 개인 로그인 세션 불필요.
 #   full      : lite + threads/facebook/instagram/x(브라우저 로그인·쿠키 필요) + 로컬 전사 도구 권장.
-#   --browsers: playwright chromium 브라우저 바이너리까지 설치(threads/facebook/web-tier2).
+#   --browsers: playwright chromium 브라우저 바이너리까지 설치(threads/facebook).
 #
 # 설계 원칙(정직 degrade): 시스템 도구(ffmpeg/로컬 전사 도구/브라우저)가
 # 없어도 setup은 막지 않는다 — 안내만 하고 종료 시 체크리스트를 출력한다.
@@ -102,7 +102,7 @@ has_chrome() {
 }
 
 if [[ "$INSTALL_BROWSERS" -eq 1 ]]; then
-  echo "[sipher setup] --browsers 지정됨 — playwright chromium 설치 시도(threads/facebook/web-tier2용)"
+  echo "[sipher setup] --browsers 지정됨 — playwright chromium 설치 시도(threads/facebook용)"
   if "$VENV_PY" -m playwright install chromium; then
     echo "[sipher setup] playwright chromium 설치 완료"
   else
@@ -113,7 +113,7 @@ elif [[ "$PROFILE" == "full" ]]; then
   if has_chrome; then
     echo "[sipher setup] 시스템 Google Chrome 발견 — Playwright Chromium 중복 설치 생략 (Threads 등에서 Chrome 채널 사용)"
   else
-    echo "[sipher setup] Google Chrome 미발견 — playwright bundled chromium 설치 시도(threads/facebook/web-tier2용)"
+    echo "[sipher setup] Google Chrome 미발견 — playwright bundled chromium 설치 시도(threads/facebook용)"
     if "$VENV_PY" -m playwright install chromium; then
       echo "[sipher setup] playwright chromium 설치 완료"
     else
@@ -136,7 +136,7 @@ if [[ "$PROFILE" == "full" ]]; then
   echo "  [ ] 로컬 전사 도구  — core/transcribe.py (미설치 시 GROQ_API_KEY 무료 폴백 사용 가능)."
   echo "  [ ] 로그인 설정     — threads(deep 크롤)/facebook/x(로그인 쿠키) 및 instagram(기본 aside CLI 로그인, 미설치·미로그인 시 --collector instaloader 명시)."
 fi
-echo "  [ ] Google Chrome 또는 playwright chromium — threads/facebook/web-tier2 사용 시 (Chrome 미설치 시 --browsers로 설치)."
+echo "  [ ] Google Chrome   — 일반 웹 JS 렌더와 threads/facebook에 필요. Chrome이 없으면 playwright chromium으로도 됨(--browsers로 설치)."
 echo ""
 echo "없는 도구는 기능이 막히지 않고 정직 라벨로 degrade됩니다(예:"
 echo "conversion_label=\"skipped_no_tool\"). 자세한 내용은 README.ko.md 참조."

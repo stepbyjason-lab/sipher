@@ -32,6 +32,7 @@ import re
 import struct
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from .scrape import (
     _ALLOWED_CDN_HOST,
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 _FBID_RE = re.compile(r"[?&]fbid=(\d+)")
+_REEL_PATH = re.compile(r"/reel/[0-9]+/?")
 _SET_RE = re.compile(r"[?&]set=([^&#]+)")
 # stp= 세그먼트만 제거(원본 해상도). 선두 구분자 보존(?stp= → ?, &stp= → 삭제).
 # fail-fast 단순 치환(ReDoS 회피).
@@ -212,6 +214,35 @@ def extract_post_text(page: Page) -> str:
         }""") or ""
     except Exception as exc:
         _log.debug("본문 추출 실패 — %s", type(exc).__name__)
+        return ""
+
+
+def extract_reel_text(page: Page) -> str:
+    """릴스는 article이 없다 — main 영역의 펼친 설명과 작성자를 읽는다.
+
+    릴스가 아니거나, 읽는 사이 그 릴스를 벗어났거나, 실패하면 빈 문자열.
+    """
+    path = urlsplit(page.url).path
+    if not _REEL_PATH.fullmatch(path):
+        return ""
+    # main 안의 「더 보기」 버튼. 링크는 누르면 릴스를 벗어나므로 뺀다.
+    more_js = r"""[...(document.querySelector('[role="main"]')?.querySelectorAll('[role="button"]') ?? [])]
+        .filter(b => !b.closest('a[href]') && /^(더 보기|See more)$/.test((b.innerText || '').trim()))"""
+    try:
+        # 로그인 유도 창이 덮고 있으면 마우스 클릭이 막혀 DOM에서 직접 누른다.
+        page.evaluate("() => " + more_js + ".forEach(b => b.click())")
+        page.wait_for_timeout(400)
+        # 숨긴 버튼도 innerText가 남으므로, 화면에 자리를 차지하는 것만 「남았다」로 센다.
+        text, remains = page.evaluate(
+            "() => [(document.querySelector('[role=\"main\"]')?.innerText || '').slice(0, 5000), "
+            + more_js + ".some(b => b.getClientRects().length > 0)]")
+        if urlsplit(page.url).path.rstrip("/") != path.rstrip("/"):
+            return ""
+        if remains:
+            _log.warning("릴스 「더 보기」가 남아 있어 본문이 잘렸을 수 있음 %s", _redact(page.url))
+        return text
+    except Exception as exc:
+        _log.debug("릴스 본문 추출 실패 — %s", type(exc).__name__)
         return ""
 
 
@@ -431,7 +462,7 @@ def enrich_post_images(ctx: BrowserContext, permalink: str, *,
         owner = _owner_token(page.url)
         _log.info("포커스 글 주인=%s (포커스 글 article에만 한정 수집)", owner or "미상(전체폴백)")
         click_see_more(page)
-        text = extract_post_text(page)
+        text = extract_post_text(page) or extract_reel_text(page)
 
         viewer_urls = collect_photo_viewer_urls(page, ctx, owner_token=owner,
                                                 max_photos=max_photos, deep=deep)

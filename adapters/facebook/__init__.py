@@ -33,16 +33,21 @@ _log = logging.getLogger(__name__)
 # (실제 페이지는 redirect되며 page.goto가 따라감)
 _POST_MARKERS = re.compile(
     r"(/posts/|/permalink\.php|story_fbid=|/videos/|/watch|/share/|[?&]fbid=|/photo)", re.I)
+# 릴스·그룹 글은 번호까지 있어야 글이다 — /reel/·/reels/·그룹 첫 화면은 글이 아니다.
+# 그룹 이름은 영문·숫자·점이고 영숫자가 하나는 있어야 한다 — `.`·`..`·`%2e`는 브라우저가 경로를 접는다.
+_POST_PATHS = re.compile(
+    r"^https?://[^/?#]+/(?:reel|groups/\.*[a-z0-9][a-z0-9.]*/permalink)/[0-9]+/?(?:[?#]|$)", re.I | re.A)
 
 
 def parse_url(url: str) -> tuple[str, str]:
     """FB URL → ('post'|'profile', 정규 target).
 
     facebook.com 외 호스트/형식은 scrape.resolve_target이 ValueError를 던진다(입력검증).
-    post 마커(posts/permalink/story_fbid/videos/fbid/photo)가 있으면 'post', 없으면 'profile'.
+    post 마커(posts/permalink/story_fbid/videos/fbid/photo)가 있거나 경로가 /reel/<번호>·
+    /groups/<그룹>/permalink/<번호>이면 'post', 없으면 'profile'.
     """
     target = scrape.resolve_target(url)  # facebook.com 검증 + 프로필ID→URL 정규화
-    kind = "post" if _POST_MARKERS.search(url) else "profile"
+    kind = "post" if _POST_MARKERS.search(url) or _POST_PATHS.match(url) else "profile"
     return kind, target
 
 

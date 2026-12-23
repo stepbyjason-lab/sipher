@@ -20,8 +20,9 @@ fetch : 어떤 지원 플랫폼 URL이든, 또는 존재하는 로컬 파일 경
   --media-dir DIR   미디어 다운로드 대상 디렉토리
   --download        smart off 또는 명시 opt-in에서 이미지/영상 다운로드 강제
   --deep            (threads) fast pass 생략, 재귀 크롤부터
+                    (facebook) 사진 묶음 페이지까지 확장(글 밖 앨범 사진이 섞일 수 있음)
   --auto            (threads) fast pass 불완전 시 자동 deep 승격
-  --max-pages N     (threads) deep 크롤 최대 페이지 수
+  --max-pages N     (threads) 최대 수집 페이지 수 (--deep 기본 100)
   --max-replies N   (x) 타인 답글 상한(기본 100) — 저자 이어쓰기·저자 대댓글은 자르지 않음
   --from-start      (youtube) 라이브를 처음부터
   --smart/--no-smart smart 전량추출(기본 ON). URL만 넣으면 플랫폼별 미디어 다운로드,
@@ -40,7 +41,7 @@ facebook 인증/옵션 (facebook):
   --auth-mode MODE        persistent/browser/cookies_txt 중 하나(기본: 자동 선택 — 순서는
                           adapters/facebook/auth.py의 resolve_auth_mode())
   --cookies-path PATH     cookies_txt 인증 모드의 쿠키 파일 경로
-  --browser NAME          브라우저 엔진 이름(기본: firefox)
+  --browser NAME          browser 인증 모드에서 쿠키를 읽어 올 브라우저(기본: firefox)
   --no-headless           headful로 브라우저 실행(기본: headless)
   --no-video              영상(T4) 보강 생략(기본: 영상 포함)
 
@@ -141,15 +142,18 @@ def main(argv: list[str] | None = None) -> int:
                      help="force media download when smart is off or adapter-specific opt-in is needed "
                           "(미디어 다운로드 강제)")
     pf.add_argument("--deep", action="store_true",
-                     help="(threads) force deep crawl (deep 크롤 강제)")
+                     help="(threads) force deep crawl; (facebook) also open the photo-set page, may include "
+                          "album photos outside the post "
+                          "(threads: deep 크롤 강제, facebook: 사진 묶음 페이지까지 확장 — 글 밖 사진이 섞일 수 있음)")
     pf.add_argument("--auto", action="store_true",
                      help="(threads) fast pass, auto-escalate to deep when incomplete "
                           "(fast 후 불완전하면 deep 자동 승격)")
     pf.add_argument("--all-comments", action="store_true", dest="all_comments",
-                    help="(threads) fast pass에서도 타인 댓글을 제외하지 않고 수집 "
-                         "(기본은 원글 및 저자 연속글만 수집)")
+                    help="(threads) keep other users' replies in the fast pass "
+                         "(타인 댓글도 수집, 기본은 원글 및 저자 연속글만)")
     pf.add_argument("--max-pages", type=int, default=None, dest="max_pages",
-                     help="(threads) deep-crawl page cap (deep 크롤 페이지 상한)")
+                     help="(threads) page cap; --deep default 100 "
+                          "(최대 페이지 수, --deep 기본 100)")
     pf.add_argument("--max-replies", type=int, default=None, dest="max_replies",
                      help="(x) cap on other users' replies, default 100; author thread and "
                           "author replies are never cut (타인 답글 상한, 저자 글은 자르지 않음)")
@@ -157,21 +161,25 @@ def main(argv: list[str] | None = None) -> int:
                      help="(youtube) capture a live stream from the beginning "
                           "(라이브를 처음부터)")
     pf.add_argument("--with-transcript", action="store_true", dest="with_transcript",
-                     help="(youtube) fill transcript from native subtitles — optional pip "
-                          "youtube-transcript-api, skipped if missing; separate from whisper "
-                          "--transcribe (네이티브 자막을 transcript로, 미설치 시 skip)")
+                     help="(youtube) fill transcript from native subtitles via "
+                          "youtube-transcript-api (installed by the setup script); turned off by "
+                          "--no-transcribe (네이티브 자막을 transcript로, 설치 스크립트가 함께 설치, "
+                          "--no-transcribe를 주면 꺼짐)")
     pf.add_argument("--sub-langs", default=None, dest="sub_langs",
                      help="(youtube) subtitle language priority CSV, default ko,en "
                           "(자막 언어 우선순위 CSV)")
     pf.add_argument("--smart", action=argparse.BooleanOptionalAction, default=True,
-                     help="smart 전량추출(기본 ON): 주소만 넣으면 미디어 다운로드+OCR+전사+"
-                          "첫댓글까지 자동. --no-smart면 현행 opt-in(개별 플래그 명시)로 전환")
+                     help="download media and run OCR, transcription and first-comment collection "
+                          "automatically, default ON; --no-smart = opt in per flag "
+                          "(smart 전량추출(기본 ON): 주소만 넣으면 미디어 다운로드+OCR+전사+"
+                          "첫댓글까지 자동. --no-smart면 개별 플래그로만 켬)")
     pf.add_argument("--ocr", action=argparse.BooleanOptionalAction, default=None,
                      help="OCR 인리치 강제 on/off(미지정=smart 위임, --no-ocr로 비용 opt-out) "
                           "(media_paths[] 이미지를 설정된 비전 OCR 로스터(OCR_CANDIDATES/OCR_JUDGES)로)")
     pf.add_argument("--transcribe", action=argparse.BooleanOptionalAction, default=None,
                      help="전사 강제 on/off(미지정=smart 위임, --no-transcribe로 opt-out) "
-                          "(오디오/영상을 로컬 전사 도구로). Spoken language is auto-detected per file; "
+                          "(오디오/영상을 로컬 전사 도구로, 없거나 실패하면 Groq로 전송해 전사). "
+                          "Local tool first, then the audio is sent to Groq if GROQ_API_KEY is set. Spoken language is auto-detected per file; "
                           "force it with SIPHER_TRANSCRIBE_LANG (e.g. en). "
                           "(전사 언어는 파일마다 자동 감지, 강제하려면 SIPHER_TRANSCRIBE_LANG)")
     pf.add_argument("--whisper-model", default=None, dest="whisper_model",
@@ -198,7 +206,8 @@ def main(argv: list[str] | None = None) -> int:
                           "FACEBOOK_COOKIES_FILE in .env.local "
                           "(cookies_txt 인증 모드의 쿠키 파일 경로)")
     pf.add_argument("--browser", default=None, dest="browser_name",
-                     help="(facebook) browser engine, default firefox (브라우저 엔진 이름)")
+                     help="(facebook) browser to read cookies from with --auth-mode browser, default firefox "
+                          "(--auth-mode browser에서 쿠키를 읽어 올 브라우저)")
     pf.add_argument("--no-headless", action="store_false", dest="headless", default=None,
                      help="(facebook) run the browser headful, default headless "
                           "(headful로 브라우저 실행)")

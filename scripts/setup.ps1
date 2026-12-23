@@ -1,4 +1,4 @@
-# sipher setup — LITE/FULL 프로필 venv + 의존성 설치 (PowerShell)
+﻿# sipher setup — LITE/FULL 프로필 venv + 의존성 설치 (PowerShell)
 # 사용법: scripts/setup.ps1 [-Profile lite|full] [-Browsers]
 #   -Profile lite(기본): 공개 콘텐츠 + 무료 API OCR. 개인 로그인 세션 불필요.
 #   -Profile full      : lite + threads/facebook/instagram/x(브라우저 로그인·쿠키 필요) + 로컬 전사 도구 권장.
@@ -95,7 +95,7 @@ function Test-ChromeAvailable {
 }
 
 if ($Browsers) {
-    Write-Host "[sipher setup] -Browsers 지정됨 — playwright chromium 설치 시도(threads/facebook/web-tier2용)"
+    Write-Host "[sipher setup] -Browsers 지정됨 — playwright chromium 설치 시도(threads/facebook용)"
     & $VenvPy -m playwright install chromium
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "[sipher setup] playwright chromium 설치 실패 — 해당 기능은 나중에 필요할 때 '$VenvPy -m playwright install chromium' 를 직접 실행하세요."
@@ -106,7 +106,7 @@ if ($Browsers) {
     if (Test-ChromeAvailable) {
         Write-Host "[sipher setup] 시스템 Google Chrome 발견 — Playwright Chromium 중복 설치 생략 (Threads 등에서 Chrome 채널 사용)"
     } else {
-        Write-Host "[sipher setup] Google Chrome 미발견 — playwright bundled chromium 설치 시도(threads/facebook/web-tier2용)"
+        Write-Host "[sipher setup] Google Chrome 미발견 — playwright bundled chromium 설치 시도(threads/facebook용)"
         & $VenvPy -m playwright install chromium
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "[sipher setup] playwright chromium 설치 실패 — Chrome을 설치하거나 '$VenvPy -m playwright install chromium' 를 직접 실행하세요."
@@ -129,7 +129,7 @@ if ($Profile -eq "full") {
     Write-Host "  [ ] 로컬 전사 도구  - core/transcribe.py (미설치 시 GROQ_API_KEY 무료 폴백 사용 가능)."
     Write-Host "  [ ] 로그인 설정     - threads(deep 크롤)/facebook/x(로그인 쿠키) 및 instagram(기본 aside CLI 로그인, 미설치·미로그인 시 --collector instaloader 명시)."
 }
-Write-Host "  [ ] Google Chrome 또는 playwright chromium - threads/facebook/web-tier2 사용 시 (Chrome 미설치 시 -Browsers로 설치)."
+Write-Host "  [ ] Google Chrome   - 일반 웹 JS 렌더와 threads/facebook에 필요. Chrome이 없으면 playwright chromium으로도 됨(-Browsers로 설치)."
 Write-Host ""
 Write-Host "없는 도구는 기능이 막히지 않고 정직 라벨로 degrade됩니다(예:"
 Write-Host 'conversion_label="skipped_no_tool"). 자세한 내용은 README.ko.md 참조.'

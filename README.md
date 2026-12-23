@@ -2,7 +2,12 @@
 
 # Sipher
 
-> **Current public release: v0.1.10**
+> **Current public release: v0.1.11**
+>
+> **What changed in v0.1.11**
+> - TikTok: intermittent `403` responses are retried automatically, share short links are accepted, and errors state the actual reason.
+> - Facebook: reel (`/reel/<number>`) and group post (`/groups/<group>/permalink/<number>`) URLs can now be collected, and a reel's caption and author name are included in the body text.
+> - Setup: `setup.ps1` runs on the PowerShell 5.1 built into Windows, and the tools you install yourself are listed under [Install separately](#install-separately).
 
 **Throw any URL or file at it — get back clean, normalized content.**<br>
 **아무 URL이나 파일을 던지면 — 깨끗하게 정규화된 콘텐츠로 돌려줍니다.**
@@ -48,8 +53,8 @@ Sipher fixes that with **one rule: give it a URL, it routes to the right extract
   Text in images goes through a free vision-OCR ensemble. Audio/video goes through
   local speech transcription with a free Groq fallback. Even the heavy AI is free by default —
   see "The free AI stack" below.
-- **Honest by design.** Every result is labeled with what actually happened —
-  `done`, `partial`, `fetch_failed`, `skipped_no_tool`. No silent failures, no faked
+- **Honest by design.** Every result's `meta` is labeled with what actually happened
+  (use `--json` to see it) — `done`, `partial`, `fetch_failed`, `skipped_no_tool`. No silent failures, no faked
   "success" when a step was skipped or blocked.
 - **A thin router, not a rewrite.** Sipher wraps battle-tested tools; it doesn't
   reimplement scraping.
@@ -65,9 +70,9 @@ credit card.
 | Stage | How it runs | Cost |
 |---|---|---|
 | Body & comments | Deterministic parsing — no LLM, read straight from the page | Free |
-| Image OCR | **Writer/judge roster**, configured in `.env.local` (`OCR_CANDIDATES`/`OCR_JUDGES`, `provider:model` lists — no roster is built into the code). The first healthy writer produces one candidate; the first healthy judge inspects the image and corrects it — no unjudged result, no majority vote. Configure free vision providers (e.g. Google AI Studio writers and NVIDIA NIM or Google judges; see `.env.example`) | Free tier |
-| Audio/video transcription | **Local first**: local speech-to-text tool → **free fallback**: Groq free-tier transcription (auto-fallback across free-tier buckets on quota). Video gets its audio extracted via ffmpeg before upload | Local / free tier |
-| Paid fallback | Considered only after every configured free writer is exhausted; set `OCR_PAID_FALLBACK` plus the corresponding model env var (required, no built-in default; see `.env.example`) to opt in. The result still passes through `OCR_JUDGES` | Opt-in |
+| Image OCR | **Writer/judge roster**, configured in `.env.local` (`OCR_CANDIDATES`/`OCR_JUDGES`, `provider:model` lists — no roster is built into the code). The first healthy writer produces one candidate; the first healthy judge inspects the image and corrects it — no unjudged result, no majority vote. Two providers are supported, `google` (Google AI Studio) and `nim` (NVIDIA NIM); OCR runs once an API key and both lists are set (see `.env.example`) | Free tier |
+| Audio/video transcription | **Local first**: local speech-to-text tool ([Install separately](#install-separately)) → **free fallback**: Groq free-tier transcription (auto-fallback across free-tier buckets on quota). Video gets its audio extracted via `ffmpeg` before upload, so `ffmpeg` is required, and the extracted audio must be 25 MB or smaller | Local / free tier |
+| Paid fallback | Considered only after every configured free writer is exhausted; set `OCR_PAID_FALLBACK`, `ANTHROPIC_API_KEY` and the model env var (required, no built-in default; see `.env.example`) to opt in. The result still passes through `OCR_JUDGES` | Opt-in |
 
 - When a free quota runs out, sipher leaves an **honest skip/degrade label** instead
   of silently charging you.
@@ -79,28 +84,31 @@ credit card.
 
 | Source | What you get |
 |---|---|
-| **Threads** | Post body plus root-author follow-ups and full rich-text cards by default. Root-author follow-ups are returned in the author's posting-time order when source timestamps are available. Continuation resolution reports stderr progress and returns an honest `partial` result after its 45-second budget; use `--all-comments` for visible replies, `--auto` for conditional deep crawl, or `--deep` for the full reply tree. |
-| **YouTube** | Description, metadata, media, `--from-start` (live from the beginning), live-chat replay, optional transcript & comments. |
-| **Facebook** | Body, **full-size photos** (lightbox bypass + hidden `+N` shots), video, and **comment bodies** with honest confidence labels. `meta.post_kind` (`reel`, `video` or `post`, decided from the URL) and `meta.post_video_count` (videos inside the post itself; `null` when unknown) tell a photo post from a video post — `meta.video_count` still counts every video the page loaded, including recommended ones. Reels download as the full video track (highest quality) plus its audio track, as separate files. Only reel URLs (`/reel/<id>`) are downloaded this way — other DASH videos (`/videos/`, `/watch`) are not supported yet. |
-| **Instagram** | Caption, first comment, original photos/reels, metadata. **Default path (`--collector aside`)**: read-only collection via your logged-in Aside browser with cookie-free 1x original media download (DASH video+audio merged losslessly via `ffmpeg`, no re-encoding). Accepts a single post/reel URL only; the adapter enforces a 1-at-a-time lock, minimum interval, and hourly window cap (reporting next retry time on limit without queuing or cookie fallback) and stops immediately on any warning, login wall, or block. Requires the `aside` CLI installed (`PATH` or `SIPHER_ASIDE_EXE`) and logged in to Instagram. **Explicit cookie path (`--collector instaloader`)**: when `aside` is not installed or not logged in, pass `--collector instaloader` explicitly (opt-in only, no automatic fallback). **Account risk warning**: Instagram may treat cookie/session requests as automated activity and trigger account warnings, login blocks, or locks (the maintainer has experienced account warnings/locks on this path; see [Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst) on 429 temporary bans and checkpoint challenges). If an account warning (`feedback_required`, spam, 429, checkpoint, forced login) occurs, sipher writes `.sipher-auth/instagram-account-warning.lock` and blocks session requests until you delete that file. |
-| **TikTok** | Caption, stats, metadata; optional video download. `--collector aside` is an opt-in, read-only collection through your Aside browser (no media download): it needs the `aside` CLI on `PATH` (or `SIPHER_ASIDE_EXE`) and a browser already logged in to TikTok. Keep it to **2 requests per account per day** (KST) — sipher keeps no counter, so track it yourself. It stops on login, captcha or account-warning screens. |
+| **Threads** | Post body plus root-author follow-ups and full rich-text cards by default. Root-author follow-ups are returned in the author's posting-time order when source timestamps are available. Continuation resolution reports stderr progress and returns an honest `partial` result after its 45-second budget; it follows up to 8 pages per fetch. Use `--all-comments` for visible replies (this skips the search for further follow-ups), `--auto` for conditional deep crawl, or `--deep` to crawl the reply tree (up to 100 pages by default; change it with `--max-pages`). |
+| **YouTube** | Description, chapters, metadata, video, subtitle files, `--from-start` (live from the beginning). Korean or English subtitles are also returned as text when the video has them (change the languages with `--sub-langs`; `--no-transcribe` turns this off). The top comment is included when `youtube-comment-downloader` is installed, and choosing from every format needs Deno and `ffmpeg` ([Install separately](#install-separately)). Live-chat replay has its own command: `python -m adapters.youtube.cli fetch <URL> --with-chat --media-dir DIR`. |
+| **Facebook** | Body, **full-size photos** (opens the photo page of each picture shown in the post), video, and the **first comment** (`meta.comments_label` tells how that went). For pictures folded behind `+N`, add `--deep`: it also opens the photo-set page, which can bring in album photos from outside the post. Accepts posts (`/posts/`, `permalink.php`), group posts (`/groups/<group>/permalink/<number>`), photos, videos (`/videos/`, `/watch`), reels (`/reel/<number>`) and share links (`/share/…`). `meta.post_kind` (`reel`, `video` or `post`, decided from the URL) and `meta.post_video_count` (videos inside the post itself; `null` when unknown) tell a photo post from a video post — `meta.video_count` still counts every video the page loaded, including recommended ones. Reels download as the video track (the highest quality among the tracks the page loaded) plus its audio track, as separate files, and their comments are not collected. |
+| **Instagram** | Caption, first comment, original photos/reels, metadata. **Default path (`--collector aside`)**: read-only collection via your logged-in Aside browser with cookie-free 1x original media download (DASH video+audio merged losslessly via `ffmpeg`, no re-encoding). Accepts one `https://` post (`/p/`) or reel (`/reel/`, `/reels/`) URL at a time; the adapter enforces a 1-at-a-time lock, at least 15 seconds between posts, and at most 10 posts per hour (reporting next retry time on limit without queuing or cookie fallback) and stops immediately on any warning, login wall, or block. Requires the `aside` CLI (`PATH` or `SIPHER_ASIDE_EXE`) and an Instagram login in Aside ([Install separately](#install-separately)). **Explicit cookie path (`--collector instaloader`)**: when `aside` is not installed or not logged in, pass `--collector instaloader` explicitly (opt-in only, no automatic fallback). **Account risk warning**: Instagram may treat cookie/session requests as automated activity and trigger account warnings, login blocks, or locks (the maintainer has experienced account warnings/locks on this path; see [Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst) on 429 temporary bans and checkpoint challenges). If an account warning (`feedback_required`, spam, 429, checkpoint, forced login) occurs, sipher writes `.sipher-auth/instagram-account-warning.lock` and blocks session requests until you delete that file. |
+| **TikTok** | Caption, stats, metadata and the video; for photo posts, every photo plus the sound. Accepts post URLs and share short links (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…`). Comments are not collected. `--collector aside` is an opt-in, read-only collection of the caption and the comments visible on the page (up to 20) through your Aside browser (no media download; takes a full post URL, not a short link): it needs the `aside` CLI on `PATH` (or `SIPHER_ASIDE_EXE`) and a browser already logged in to TikTok ([Install separately](#install-separately)). Keep it to **2 requests per account per day** (KST) — sipher keeps no counter, so track it yourself. It stops on login, captcha or account-warning screens. |
 | **X** | Post body, the author's own follow-up posts (`author_thread[]`), quoted posts (`quoted[]` — a quoted article comes with its title, cover and images), the author's replies and other users' replies (`comments[]`, each tagged `kind`), and original-resolution photos and video. Posting times come as `created_at_utc` (ISO 8601 UTC, `null` when unknown), and every `media_files[]` entry carries an `origin` (`self`, `quoted:<id>`, `comment:<id>`) so quoted or reply images are not read as the post's own. **X login cookies required** (`X_COOKIES_FILE`, see "Login files" below) — without them you get an explicit `AuthRequired` error, never an empty success. `--max-replies N` (default 100) caps other users' replies only. |
-| **Naver Blog** | Mobile-API listing + body + metadata + original-resolution images. (Pure standard library — zero dependencies.) |
-| **Any web article** | Generic fallback for anything the 7 platforms don't cover. Two-tier: fast static fetch → JS-rendered browser when the page is an SSR shell. Built-in SSRF defense. |
-| **Local files** | PDF / DOCX / PPTX / XLSX / CSV / images / audio / video → text, via document conversion + OCR + transcription. |
+| **Naver Blog** | Body and metadata of one post, plus images at the largest size Naver serves (up to 966 px wide for in-body photos, originals for attachments and banners). Comments are not collected. For a whole blog, use `python -m adapters.naver_blog.cli scrape <blog ID>`. (Pure standard library — zero dependencies.) |
+| **Any web article** | Generic fallback for anything the 7 platforms don't cover. Two-tier: fast static fetch → JS rendering when the page is an SSR shell (needs Google Chrome or Playwright Chromium; [Install separately](#install-separately)). Built-in SSRF defense. |
+| **Local files** | Documents (PDF, DOCX, PPTX, XLS, XLSX, CSV, TXT, MD) → extracted text; images (JPG, PNG, WEBP, GIF, BMP) → OCR; audio/video (MP3, M4A, WAV, AAC, OGG, MP4, MOV, MKV, WEBM) → transcription. OCR does not run on pictures inside documents or on scanned PDFs — convert those to images first. |
 
 ### Smart extraction (default ON) & enrichment overrides
 
 - `--smart` (default ON) / `--no-smart` — by default, `fetch` downloads media and
   runs OCR, transcription, and first-comment collection where supported. Pass
-  `--no-smart` to disable automatic enrichment and opt in per flag.
+  `--no-smart` to disable automatic enrichment and opt in with `--download`, `--ocr` and
+  `--transcribe`. Local audio/video files are transcribed even with `--no-smart`; pass
+  `--no-transcribe` to stop that.
 - `--ocr` / `--no-ocr` — force image OCR on or off. A single configured writer
   produces a candidate and a configured judge corrects it against the image (no NIM
-  key → the judge roster falls through to a Google entry); see "The free AI stack"
+  key → a Google entry in your judge roster is used); see "The free AI stack"
   above for the writer/judge roster mechanism.
 - `--transcribe` / `--no-transcribe` — force audio/video transcription on or off.
   Local transcription first; if it's missing or fails, **auto-falls back to free Groq
-  transcription** — a machine with no GPU can still transcribe with just a Groq key.
+  transcription** — a machine with no GPU can still transcribe with a Groq key
+  and `ffmpeg`. The audio is sent to Groq in that case.
 
 ### Image-first posts: background music is not a transcript
 
@@ -116,6 +124,8 @@ posts skip transcription.
 `meta.transcript_label` tells you what happened to the audio, so an empty transcript is
 never ambiguous. Besides `done`, `partial`, `failed` and the skip labels:
 
+- `none` — there is no audio or video to transcribe.
+- `not_downloaded` — the post has a video, but its file could not be downloaded.
 - `no_audio` — every video that was downloaded has no audio track. Nothing is sent to a
   transcriber, and the file paths are listed in `meta.no_audio_paths`. If only some
   videos are silent that way, they are left out of the count and the label comes from the
@@ -138,7 +148,9 @@ When a file fails, `meta.transcript_errors` lists it: `media_path`, a `reason`, 
 `segments`. When Groq returns per-segment signals (`no_speech_prob`, `avg_logprob`,
 `compression_ratio`), segments that the signals mark as non-speech are removed from the
 text, and they stay in `segments` with `dropped: true` and their text so you can restore
-one. If the response has no usable signals, nothing is removed and `segments` is `null`.
+one. Phrases that are often transcribed by mistake during silence (Korean for "thank you" and
+"see you in the next video") are removed the same way when the signals support it, with
+`drop_reason: "hallucination_phrase"`. If the response has no usable signals, nothing is removed and `segments` is `null`.
 The local backend has no per-segment signals; when its `.srt` is present it only removes
 repeat bursts (the same text in 3+ segments averaging under 0.2 s each — the first one is
 kept) and lists every segment in `segments`, removed ones with `drop_reason: "repeat_burst"`.
@@ -178,10 +190,13 @@ A failure in one step does not discard what was already collected:
 - **TikTok** — when gallery-dl returns no metadata, the error keeps its original sentence
   and adds the cause gallery-dl reported: `: <kind> — <explanation> (gallery-dl: <evidence line>)`.
   `kind` is one of `content_restricted` (login needed or limited audience), `region_locked`,
-  `not_found` (missing or deleted), `challenge` (TikTok's bot check was not passed — may be
+  `not_found` (missing or deleted), `rate_limited` (HTTP 429 — try again later), `blocked`
+  (access refused, HTTP 403 — try again later), `challenge` (TikTok's bot check was not passed — may be
   temporary, worth retrying) or `unknown` (gallery-dl left no known cause).
 - **Paid-fallback prompt** — when every configured free writer is exhausted, an
-  interactive terminal is asked once whether to use the paid fallback. No answer within
+  interactive terminal is asked once, `[y/N/always]`, whether to use the paid fallback. `y`
+  applies to this run only; `always` saves the setting to `.env.local`, so later runs use the
+  paid fallback without asking. No answer within
   60 seconds counts as "no" and the fetch moves on; the question is not repeated in the
   same process.
 
@@ -192,6 +207,8 @@ Markdown or JSON result. A result with
 `meta.author_thread.resolution.status == "partial"` is not a fetch failure: the root post
 and collected author follow-ups are valid, while `partial_reason` and
 `unresolved_candidates` explain what remained unresolved before the continuation time budget.
+During a `--deep` crawl, a human-readable progress bar is also written to stderr alongside the
+JSON Lines.
 
 Python callers can pass `progress=callback` to `core.fetch()` or
 `adapters.threads.fetch()` to receive the same lifecycle event dictionaries directly.
@@ -214,7 +231,7 @@ unsorted.
 ### Restricted Threads posts
 
 For some Threads posts a logged-out browser gets "This content isn't available to everyone"
-instead of the post. sipher recognises that page and stops with
+instead of the post. In the default and `--auto` modes sipher recognises that page and stops with
 `root_not_found: content_restricted` (progress event `collection_failed`,
 `reason: content_restricted`) instead of a generic "root post not found". A login may be
 needed: set a cookie file (`THREADS_COOKIES_FILE`, created with
@@ -233,12 +250,12 @@ runs underneath — and what the author wrote from scratch vs. open source:
 |---|---|---|
 | **Threads** | fork of [vdite/threads-scraper](https://github.com/vdite/threads-scraper) (MIT) | 3 modifications in [our fork](https://github.com/stepbyjason-lab/threads-scraper): media extraction & download, target-thread scoping (drops recommended-feed noise), fast/deep tiered dispatcher. Sipher adds rich-text preservation, root-author continuation progress, and honest partial results; full discussion crawling is opt-in. |
 | **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) | Thin wrapper — only the `--from-start` / live-chat-replay wiring and normalization are ours |
-| **Facebook** | **Written by the author** | Lightbox-bypass full-size photos, hidden `+N` shots, comment collection — built from scratch because no public alternative exists |
+| **Facebook** | **Written by the author** | Full-size photo recovery, `--deep` photo-set expansion, reel video and audio, first-comment collection |
 | **Instagram** | Aside browser CLI (default, read-only) / [instaloader](https://github.com/instaloader/instaloader) (MIT, opt-in via `--collector instaloader`) | Read-only Aside collection + cookie-free 1x original media download (lossless `ffmpeg` DASH merge) + self-enforced rate/lock limits; explicit `instaloader` cookie path with honest access-label & warning-lock layer |
 | **TikTok** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | Called across a subprocess boundary (no code linkage) |
 | **X** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | Called across a subprocess boundary, same as TikTok. Splitting the conversation into body / author thread / quoted posts / replies, the reply cap and the cookie-error handling are ours |
-| **Naver Blog** | **Written by the author** | Pure standard library (zero deps) — mobile API + original-resolution images |
-| **Generic web** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, vendored unmodified) | Tier 1 (WAF grid, SSRF defense) is the engine as-is. Tier 2 JS-render and auto-escalation are ours |
+| **Naver Blog** | **Written by the author** | Pure standard library (zero deps) — mobile API + images at the largest size Naver serves |
+| **Generic web** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, vendored) | Tier 1 (WAF grid, SSRF defense) is the engine, with only its output encoding and yt-dlp call changed. Tier 2 JS-render and auto-escalation are ours |
 
 Vendored code is tracked with a `_SOURCE.md` (upstream, commit SHA, modification log)
 and the original `LICENSE` in each adapter folder — details in
@@ -265,11 +282,14 @@ One normalized schema, no matter the source:
 
 Some platforms add keys to this shape: Threads and X return `author_thread[]` (the
 author's own follow-up posts), and X also returns `quoted[]` (quoted posts).
+Comment like counts are in `votes` for YouTube and in `likes_count` for the default Instagram path.
 X's `meta.media_files` describes downloaded files, including their measured
 `width`/`height` when available.
 
 Human-readable Markdown is the default; add `--json` for the machine shape,
-`--out FILE` to write to disk. `--smart` is enabled by default (automatically runs media
+`--out FILE` to write to disk. Markdown carries the body, comments, media paths, OCR text and
+transcript; use `--json` for everything, including author follow-ups (`author_thread[]`), quoted
+posts (`quoted[]`) and the `meta` labels. `--smart` is enabled by default (automatically runs media
 download, OCR, transcription, and first-comment collection where supported); use
 `--no-smart`, `--no-ocr`, or `--no-transcribe` to turn them off, and
 `--collector aside|instaloader` to select a collector explicitly.
@@ -278,13 +298,15 @@ download, OCR, transcription, and first-comment collection where supported); use
 
 ## Quick start
 
+Requires Python 3.10 or later.
+
 ```bash
 git clone <repo-url> sipher
 cd sipher
 
 # LITE (default) or FULL profile — creates a venv and installs deps
-scripts/setup.sh lite            # bash
-scripts/setup.ps1 -Profile lite  # PowerShell
+bash scripts/setup.sh lite       # bash (Git Bash on Windows)
+powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile lite  # Windows PowerShell
 
 # Run
 .venv/bin/python -m core fetch "<URL or file path>"
@@ -295,16 +317,29 @@ scripts/setup.ps1 -Profile lite  # PowerShell
 
 | Profile | Adapters | For |
 |---|---|---|
-| **LITE** | core + Naver Blog + YouTube + TikTok + web | Public content + free OCR & transcription (Groq key, no GPU needed). No personal login sessions — easy to share. |
-| **FULL** | LITE + Threads + Facebook + Instagram + X + local transcription | Needs browser login sessions (X: login cookies; Instagram: logged-in `aside` CLI by default, or explicit `--collector instaloader` session) / optional local GPU transcription. Personal use. |
+| **LITE** | core + Naver Blog + YouTube + TikTok + web | Public content + free OCR (Google / NIM key) + free transcription (Groq key, no GPU needed). No personal login sessions — easy to share. |
+| **FULL** | LITE + Threads + Facebook + Instagram + X | Needs browser login sessions (X: login cookies; Instagram: logged-in `aside` CLI by default, or explicit `--collector instaloader` session). Personal use. |
 
 Python dependencies are listed in [requirements-lite.txt](requirements-lite.txt) and
-[requirements-full.txt](requirements-full.txt). Install system `ffmpeg` for media
-processing; optional `ffprobe` measures downloaded media. Browser-based adapters need
-Google Chrome or Playwright Chromium (`python -m playwright install chromium`).
-Local transcription needs a configured local speech-to-text tool (`WHISPER_TRANSCRIBE_DIR`);
-the Groq fallback needs a `GROQ_API_KEY`.
-Configure OCR providers and other API keys using [.env.example](.env.example).
+[requirements-full.txt](requirements-full.txt), and the setup script installs them.
+Configure API keys (OCR providers, `GROQ_API_KEY` for transcription, and so on) using
+[.env.example](.env.example).
+
+### Install separately
+
+This table lists only what the setup script does not install. Install just what the features you use
+need. Run the commands from the sipher folder; you do not have to activate the venv.
+
+| Name | When you need it | How to install | Without it |
+|---|---|---|---|
+| **`ffmpeg`** (includes `ffprobe`) | High-quality YouTube video, Instagram reels served as separate video and audio, transcribing video or audio over 25 MB through Groq, measuring X media | Windows: `winget install --id Gyan.FFmpeg -e`<br>macOS: `brew install ffmpeg`<br>Debian/Ubuntu: `sudo apt install ffmpeg`<br>Others: [ffmpeg.org](https://ffmpeg.org/download.html) | YouTube gives one lower-quality file, or leaves video and audio as separate files. Those reels get no video file, and those transcriptions are skipped. X uses the declared size |
+| **Google Chrome** | JS rendering of generic web pages, Threads, Facebook | [google.com/chrome](https://www.google.com/chrome/)<br>Playwright Chromium also works instead of Chrome (FULL setup installs it when Chrome is missing).<br>Windows: `.venv\Scripts\python.exe -m playwright install chromium`<br>macOS/Linux: `.venv/bin/python -m playwright install chromium` | Without either browser, generic web pages are read as static pages only, and Threads and Facebook cannot be collected |
+| **Deno** (JS runtime for YouTube) | Choosing from every YouTube format ([yt-dlp guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) | Windows: `.venv\Scripts\python.exe -m pip install "yt-dlp[default,deno]"`<br>macOS/Linux: `.venv/bin/python -m pip install "yt-dlp[default,deno]"` | Some formats are missing, and some videos may fail to download |
+| **`youtube-comment-downloader`** | The top YouTube comment | Windows: `.venv\Scripts\python.exe -m pip install youtube-comment-downloader`<br>macOS/Linux: `.venv/bin/python -m pip install youtube-comment-downloader` | Only the comment is missing, and `meta.comments_label` is `"fetch_failed"` |
+| **Aside browser and the `aside` CLI** | Default Instagram collection, TikTok `--collector aside` | Browser (macOS, Windows): [aside.com/download](https://aside.com/download)<br>CLI: install it from `Settings > Developers` in Aside, or use the command in the [official guide](https://docs.aside.com/help/developers)<br>Then log in to Instagram or TikTok in Aside | Instagram ends with an error; you can pass `--collector instaloader` yourself. Default TikTok collection still works |
+| **Instagram session file** | Instagram `--collector instaloader` (see Known Limitations below for the account risk). The package comes with FULL | Windows: `.venv\Scripts\python.exe -m instaloader --login <username> --sessionfile .sipher-auth/instagram-session`<br>macOS/Linux: `.venv/bin/python -m instaloader --login <username> --sessionfile .sipher-auth/instagram-session`<br>Then set `INSTAGRAM_SESSION_FILE=.sipher-auth/instagram-session` in `.env.local` | This collector cannot be used |
+| **`browser_cookie3`** | Facebook `--auth-mode browser` (reads cookies from an installed browser) | Windows: `.venv\Scripts\python.exe -m pip install browser_cookie3`<br>macOS/Linux: `.venv/bin/python -m pip install browser_cookie3` | Only this login mode ends with an error; the other login modes still work |
+| **Local speech-to-text tool** (Windows only) | Transcribing on your own PC instead of sending audio to Groq | sipher does not ship one. Prepare a folder with `.venv\Scripts\python.exe` and `transcribe.py`, and put its path in `WHISPER_TRANSCRIBE_DIR` in `.env.local`. `transcribe.py` must accept `<file> --lang <language or auto> --outdir <folder>` and write `<file name>.txt` (UTF-8) into that folder | Audio goes to Groq when `GROQ_API_KEY` is set; otherwise transcription is skipped |
 
 ### Login files
 
@@ -353,7 +388,7 @@ LITE profile); a system `ffprobe`, if present, measures the real size of downloa
 
 The pipeline is **language-agnostic** and adapts to you automatically:
 
-- **On first run, sipher detects your OS locale** and stores it as `SIPHER_LANG`
+- **The first time OCR runs, sipher detects your OS locale** and stores it as `SIPHER_LANG`
   in `.env.local` — edit it anytime (e.g. `SIPHER_LANG=en`, `ja`, `ko`).
 - Vision OCR follows this setting. Korean uses a Korean-tuned prompt; every
   other language gets a language-neutral one.
@@ -376,12 +411,18 @@ The pipeline is **language-agnostic** and adapts to you automatically:
   or reinstantiating Instaloader often within short time is prone to cause a 429"* (resulting
   in a *"temporary ban"*) and that Instagram may issue a *checkpoint challenge* when
   *"Instagram suspects authentication activity on your account"* ([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst), MIT).
-- **TikTok intermittent `403 Forbidden`**: The default `gallery-dl` path can intermittently
-  fail with `403 Forbidden` on anonymous requests. Results vary by request; `--collector aside`
-  is available as an opt-in read-only alternative (no media download, self-tracked limit of 2
+- **Facebook URLs and size limits**: Reels are saved as two files, video and audio, and
+  their comments are not collected. `fb.watch` and `fb.com` URLs are not accepted; use the
+  `facebook.com` URL or the link copied from the post's Share menu (`/share/…`). Videos on `/videos/` and
+  `/watch` that are served as separate video and audio segments (DASH) are not downloaded. Body
+  text is limited to the first 5,000 characters and photos to 80 per post.
+- **TikTok `403 Forbidden`**: The default `gallery-dl` path retries automatically on 403. If
+  TikTok keeps refusing, the fetch ends with a `blocked` error; run it again later.
+  `--collector aside` is available as an opt-in read-only alternative (no media download, self-tracked limit of 2
   requests per account per day KST).
-- **YouTube comment collection failure**: Video, subtitles, and transcription work as expected,
-  but optional comment collection can fail and report `meta.comments_label: "fetch_failed"`.
+- **YouTube comments**: If `youtube-comment-downloader` is missing ([Install separately](#install-separately)) or the lookup is refused,
+  `meta.comments_label` is `"fetch_failed"`. The video, description and everything else are still
+  returned.
 - **Multi-image OCR external judge latency**: When external free vision judges return HTTP
   errors (such as 410 or 503) or timeouts, multi-image posts (e.g. 8–9 images) can experience
   long delays or reach `OCR_POST_DEADLINE`. Pass `--no-ocr` when you only need body text and
