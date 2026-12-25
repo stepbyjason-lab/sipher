@@ -1,8 +1,8 @@
 # Sipher Adapters — 독립 스크래퍼 도구 모음
 
-이 디렉토리의 각 폴더는 **sipher와 별개로도 동작하는 독립 스크래퍼 도구**다. sipher 라우터가 어댑터로 호출하지만, 각각 자기 CLI 진입점 · 의존성을 가진다.
+이 디렉토리의 각 폴더는 **sipher와 별개로도 동작하는 독립 스크래퍼 도구**다. sipher의 두 축 가운데 **SNS·웹 URL 수집**을 맡으며, `core` 라우터가 어댑터로 호출한다(로컬 문서 MarkItDown 변환·비전 OCR·음성 전사·Markdown 렌더링은 `core`가 담당한다 — 전체 안내: [README.ko.md](../README.ko.md) · [README.md](../README.md)). 각 어댑터는 자기 CLI 진입점과 의존성을 가진다.
 
-> 설계 의도: 각 어댑터는 **같은 경계**(`fetch(url) -> 정규화 JSON`)를 유지한다. threads · instagram · naver_blog는 파일 내려받기 등에 `core`의 공용 함수를 쓰고, instagram의 기본 경로는 tiktok의 Aside 실행 함수를 함께 쓴다.
+> 설계 의도: 각 어댑터는 **같은 경계**(`fetch(url) -> 정규화 JSON`)를 유지한다. `core`가 이 결과에 비전 OCR·음성 전사를 보강하고 Markdown(`.md`) 또는 JSON으로 내보내므로, SNS·웹 수집 결과와 로컬 문서·이미지·미디어 변환 결과가 하나의 출력 구조로 합쳐진다. threads · instagram · naver_blog는 파일 내려받기 등에 `core`의 공용 함수를 쓰고, instagram과 facebook의 `--collector aside` 경로는 공용 Aside 실행·제한 계층을 함께 쓴다.
 
 ## 어댑터 목록
 
@@ -19,9 +19,9 @@
 
 ## 공통 규약
 
-- **출력:** sipher 정규화 스키마 1종 — `{ source, platform, body_text, comments[], ocr_text[], transcript, media_paths[], meta }` (threads·x는 `author_thread[]`, x는 `quoted[]`를 더 반환)
+- **출력:** sipher 정규화 스키마 1종 — `{ source, platform, body_text, comments[], ocr_text[], transcript, media_paths[], meta }` (threads·x는 `author_thread[]`, x는 `quoted[]`를 더 반환). 로컬 파일 입력(`core/local.py`)도 같은 8키 스키마(`platform: "local"`)를 반환한다.
 - **로그인 파일:** 로그인이 필요한 어댑터는 쿠키·세션 파일 경로를 사본 루트 `.env.local`(없으면 같은 이름의 환경변수)의 플랫폼별 키로 받는다 — `X_COOKIES_FILE` · `THREADS_COOKIES_FILE` · `FACEBOOK_PROFILE_DIR` · `FACEBOOK_COOKIES_FILE` · `INSTAGRAM_SESSION_FILE`(`--collector instaloader` 명시 선택 시에만 사용). 상대경로는 사본 루트 기준이고, 파일은 git이 무시하는 `.sipher-auth/`에 둔다. 호출 인자(CLI 플래그·함수 인자)가 키보다 우선한다. Threads는 키가 없으면 예전 위치 `adapters/threads/threads_cookies.json`을 그대로 읽고 쓴다. 같은 규칙의 작은 함수(`_login_path`)를 어댑터마다 둔다.
-- **경계:** 어댑터는 수집·정규화만 담당하며, 라우팅은 `core`가 담당한다.
+- **경계:** 어댑터는 수집·정규화만 담당하며, 라우팅·로컬 문서 변환·OCR·전사·Markdown 렌더링은 `core`가 담당한다.
 
 ## 라이선스 원칙
 
