@@ -62,6 +62,10 @@ SOFT_CHALLENGE_MARKERS: list[str] = [
 # Backward-compatible export (some callers import CHALLENGE_MARKERS).
 CHALLENGE_MARKERS: list[str] = HARD_CHALLENGE_MARKERS + SOFT_CHALLENGE_MARKERS
 
+# A 2xx page showing at least this much text is real content: a SOFT marker in it
+# (e.g. a script setting named `octocaptcha`) is not evidence of a challenge.
+SOFT_IGNORE_VISIBLE_CHARS = 1000
+
 # Minimum BODY BYTE size below which we suspect a stub / challenge page.
 SMALL_BODY_THRESHOLD = 3000
 
@@ -154,6 +158,14 @@ def _byte_size(resp, text: str) -> int:
     if isinstance(content, (bytes, bytearray)):
         return len(content)
     return len(text.encode("utf-8", "ignore"))
+
+
+def _visible_text(text: str) -> str:
+    # 닫는 표시가 없으면 끝까지 삼킨다(브라우저와 같고, 입력 길이에 비례하는 시간).
+    visible = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|noscript|template)\b[^>]*(?:>|\Z).*?(?:</\1\s*>|\Z)",
+                     " ", text)
+    visible = re.sub(r"<[^>]+(?:>|\Z)", " ", visible)
+    return re.sub(r"\s+", " ", visible).strip()
 
 
 def _looks_complete_content_page(text: str, lowered: str) -> bool:
@@ -291,7 +303,7 @@ def validate(
 
     # --- Layer 6: no positive proof — heuristics --------------------------
     soft = _soft_marker_hits(lowered)
-    if soft:
+    if soft and not (200 <= status < 300 and len(_visible_text(text)) >= SOFT_IGNORE_VISIBLE_CHARS):
         r.verdict = Verdict.CHALLENGE
         r.reasons.extend(f"soft:{m}" for m in soft[:3])
         return r

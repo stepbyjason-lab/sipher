@@ -124,11 +124,13 @@ def main(argv: list[str] | None = None) -> int:
                          "download; single post/reel URL only, adapter enforces 1-at-a-time lock, min interval, "
                          "and hourly window cap, reporting next retry time on limit without queuing or cookie "
                          "fallback; stop on first warning/login/block. TikTok opt-in: no media download; confirm "
-                         "remaining KST daily budget 2/account before use). instaloader: Instagram cookie-session "
+                         "remaining KST daily budget 2/account before use. Facebook opt-in: reads one post in your Aside "
+                         "browser without a cookie file, staying 20-40s on the post and 6-12s per photo). instaloader: Instagram cookie-session "
                          "path, explicit only (subject to account rate limit/lock). "
                          "(aside: Instagram 기본[원본 미디어 1회 내려받기 · 단일 URL 1건만 허용 · 동시 1건 잠금/최소 간격/"
                          "시간당 상한 자동 적용 및 초과 시 대기열·쿠키 전환 없이 재시도 시각 안내 · 첫 경고/로그인/차단 시 "
-                         "즉시 중단] · TikTok 선택[미디어 없음 · 계정당 KST 하루 2회 잔여 확인]. instaloader: "
+                         "즉시 중단] · TikTok 선택[미디어 없음 · 계정당 KST 하루 2회 잔여 확인] · Facebook 선택[쿠키 파일 없이 글 하나를 읽음 · "
+                         "글 20~40초·사진 장당 6~12초 머묾]. instaloader: "
                          "Instagram 쿠키 세션 경로, 명시할 때만[계정 제한·잠금 유지])")
     pf.add_argument("--json", action="store_true", dest="json_output",
                      help="print normalized JSON to stdout (정규화 JSON을 stdout에 출력)")
@@ -323,6 +325,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except Exception as e:
         print(f"오류[{type(e).__name__}]: {e}", file=sys.stderr)
+        return 1
+
+    meta = result.get("meta") or {}
+    if result.get("platform") == "web" and meta.get("content_label") in ("failed", "ssrf_blocked"):
+        print(f"오류: 웹 수집 실패(content_label={meta['content_label']}, verdict={meta.get('verdict')}) "
+              "— 저장하지 않음", file=sys.stderr)
         return 1
 
     try:

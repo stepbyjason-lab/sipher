@@ -64,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"오류[{type(e).__name__}]: {e}", file=sys.stderr)
         return 1
 
+    meta = result["meta"]
+    if meta["content_label"] in ("failed", "ssrf_blocked"):
+        print(f"오류: 웹 수집 실패(content_label={meta['content_label']}, verdict={meta['verdict']}) "
+              "— 저장하지 않음", file=sys.stderr)
+        return 1
+
     json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")
     return 0

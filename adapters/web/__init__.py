@@ -16,7 +16,8 @@ sipher 내부(core.*)를 import 하지 않는 깨끗한 경계(threads/instagram
   절대 트리거하지 않음). curl_cffi 기반 WAF 프로파일 그리드가 정적 HTML을 확보한다.
 - **Tier2**: Tier1 결과가 "SSR 껍데기 의심"(§_looks_like_ssr_shell)이면
   `adapters.web.render.render_js`(Python playwright, headless Chromium)로 승격해
-  JS 실행 후 DOM을 재추출한다. `js="auto"`(기본)/`js=False`(tier1 고정)/
+  JS 실행 후 DOM을 재추출한다. 2xx이고 검증기를 통과한 렌더가 정적 글보다 긴 글을 내지
+  못하면(정적 글과 렌더 글이 200자 이상일 때) 의심이 반증된 것으로 보고 `ok`로 적는다. `js="auto"`(기본)/`js=False`(tier1 고정)/
   `js=True`(강제 승격) 3-way opt.
 
 보안(round-10 Post-Review Fix, P0 — 독립 리뷰가 `js=True` 강제 경로에서 engine의
@@ -49,12 +50,14 @@ import logging
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
+from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import urlsplit
 
 from .engine import fetch as _engine_fetch
 from .engine import safety as _safety
-from .render import RenderError, SSRFBlockedError, is_available as _playwright_available, render_js
+from .engine.validators import validate
+from .render import RenderError, SSRFBlockedError, is_available as _playwright_available, _render_with_status
 
 __all__ = ["fetch", "parse_url", "normalize"]
 
@@ -80,36 +83,98 @@ _SPA_MARKERS = re.compile(
 class _TextExtractor(HTMLParser):
     """표준 라이브러리 html.parser 기반 최소 본문 추출기.
 
-    <script>/<style>/<noscript> 내부 텍스트는 본문에서 제외한다(외부 의존 추가 없이
-    표준 라이브러리만으로 태그 스트립 — round-10 contract §2). 정교한 리더뷰(readability)
-    알고리즘이 아니라 "태그를 걷어낸 순수 텍스트"만 제공하는 최소 구현이다.
+    <script>/<style>/<noscript> 내부와 메뉴·바닥글은 본문에서 제외한다. `nav`는 어디서나,
+    `header`/`footer`/`aside`는 `main`·`article` 밖에서만 뺀다. 정교한 리더뷰(readability)
+    알고리즘이 아니라 태그로만 가르는 최소 구현이다.
     """
 
     _SKIP_TAGS = {"script", "style", "noscript", "template"}
+    _CHROME_TAGS = {"nav", "header", "footer", "aside"}
+    _BODY_TAGS = {"main", "article"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
-        self._chunks: list[str] = []
+        self._body_depth = 0
+        self._body_at: dict[str, list[int]] = {tag: [] for tag in self._BODY_TAGS}  # 열린 본문 태그별 깊이
+        self._body_opens = 0
+        self._all: list[str] = []
+        self._kept: list[str] = []
+        self._hidden = False  # main/article이 그 뒤로 열리지 않은 메뉴 태그 안인가
+        # (tag, mark, 열 때의 _body_depth). 빼는 태그면 mark=(열 때의 kept 길이, _hidden, _body_opens),
+        # 남기면 None. 본문이 닫힐 때 그 안의 항목을 함께 끝내므로 깊이는 위로 갈수록 줄지 않는다.
+        self._open: list[tuple[str, tuple | None, int]] = []
+        self._open_count: dict[tuple[str, int], int] = {}  # (tag, 깊이)별 열린 수
+
+    def _pop_open(self) -> tuple[str, tuple | None]:
+        name, mark, depth = self._open.pop()
+        self._open_count[name, depth] -= 1
+        return name, mark
+
+    def _restore_hidden(self, mark: tuple | None) -> None:
+        if mark:
+            self._hidden = mark[1] and mark[2] == self._body_opens
 
     def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ANN001
-        if tag.lower() in self._SKIP_TAGS:
+        if tag in self._SKIP_TAGS:
             self._skip_depth += 1
+        elif self._skip_depth:
+            return  # script·style·noscript·template 안의 태그는 메뉴·본문 상태를 바꾸지 않는다
+        elif tag in self._BODY_TAGS:
+            self._body_depth += 1
+            self._body_at[tag].append(self._body_depth)
+            self._body_opens += 1
+            self._hidden = False
+        elif tag in self._CHROME_TAGS:
+            mark = None
+            if tag == "nav" or self._body_depth == 0:
+                mark = (len(self._kept), self._hidden, self._body_opens)
+                self._hidden = True
+            self._open.append((tag, mark, self._body_depth))
+            key = (tag, self._body_depth)
+            self._open_count[key] = self._open_count.get(key, 0) + 1
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() in self._SKIP_TAGS and self._skip_depth > 0:
-            self._skip_depth -= 1
+        if tag in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+        elif self._skip_depth:
+            return
+        elif tag in self._BODY_TAGS and self._body_depth > 0:
+            # 같은 이름이 열려 있으면 그 안에서 안 닫힌 본문 태그까지, 없으면 가장 안쪽 하나만 닫는다.
+            opened = self._body_at[tag]
+            self._body_depth = (opened[-1] if opened else self._body_depth) - 1
+            for depths in self._body_at.values():
+                while depths and depths[-1] > self._body_depth:
+                    depths.pop()
+            # 그 본문 안에서 열린 채 남은 메뉴 태그도 끝난다. 제대로 닫힌 것이 아니라 글은 지우지 않는다.
+            lowest = None
+            while self._open and self._open[-1][2] > self._body_depth:
+                lowest = self._pop_open()[1] or lowest
+            self._restore_hidden(lowest)
+        elif self._open_count.get((tag, self._body_depth)):
+            # 지금 본문 안에서 연 것만 닫는다. 본문 바깥에서 연 메뉴의 닫는 태그는 무시한다.
+            lowest = None  # 함께 닫히는 것 중 가장 바깥의 빼는 태그
+            name = None
+            while name != tag:
+                name, mark = self._pop_open()
+                lowest = mark or lowest
+            if lowest:
+                del self._kept[lowest[0]:]  # 닫힌 메뉴(함께 닫힌 안쪽 nav 포함)의 글은 버린다
+            self._restore_hidden(lowest)
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth == 0 and data.strip():
-            self._chunks.append(data.strip())
+            self._all.append(data.strip())
+            if not self._hidden:
+                self._kept.append(data.strip())
 
     def get_text(self) -> str:
-        return "\n".join(self._chunks)
+        return "\n".join(self._kept or self._all)
 
 
 def strip_html(html: str) -> str:
-    """raw HTML → 본문 텍스트(태그·script·style 제거). 파싱 실패 시 빈 문자열
+    """raw HTML → 본문 텍스트(태그·script·style·메뉴·바닥글 제거). 파싱 실패 시 빈 문자열
     (예외를 올리지 않는다 — 이 함수는 이미 확보된 HTML에서 텍스트만 뽑는 순수
     변환이라 실패해도 호출자가 진행할 수 있어야 한다)."""
     parser = _TextExtractor()
@@ -257,7 +322,7 @@ def fetch(
             _log.info("web: %s", js_error)
         else:
             try:
-                rendered_html = render_js(canonical, timeout=_DEFAULT_JS_TIMEOUT_S)
+                rendered_html, status, cookies = _render_with_status(canonical, timeout=_DEFAULT_JS_TIMEOUT_S)
                 rendered_text = strip_html(rendered_html)
                 if len(rendered_text.strip()) > len(body_text.strip()):
                     body_text = rendered_text
@@ -266,8 +331,13 @@ def fetch(
                     engine_ok = True  # tier2가 살려냈으면 최종적으로는 성공
                 else:
                     # 렌더링해도 개선이 없으면 tier1 결과를 유지(더 긴 쪽 채택 —
-                    # 렌더 실패로 빈 페이지가 나오는 경우까지 방어).
-                    pass
+                    # 렌더 실패로 빈 페이지가 나오는 경우까지 방어). 2xx이고 검증기를 통과한
+                    # 렌더가 더 긴 글을 내지 못했으면 껍데기 의심은 반증된 것이다.
+                    if (len(rendered_text.strip()) >= _SSR_SHELL_MIN_CHARS  # 이 분기는 정적 글보다 길지 않다
+                            and status is not None and 200 <= status < 300
+                            and validate(SimpleNamespace(status_code=status, text=rendered_html,
+                                                         headers={}, cookies=cookies)).ok):
+                        shell_suspected = False
             except SSRFBlockedError as e:
                 # render.py 자체의 독립 SSRF 관문이 차단한 경우 — "js_rendered"로
                 # 위장하지 않고 명시적으로 ssrf_blocked 라벨을 붙인다(정직 라벨
@@ -289,6 +359,7 @@ def fetch(
         content_label = "js_rendered"
     elif not engine_ok:
         content_label = "failed"
+        body_text = ""  # 확인 화면·오류 페이지 글은 본문이 아니다
     elif shell_suspected:
         content_label = "ssr_shell_only"
     else:

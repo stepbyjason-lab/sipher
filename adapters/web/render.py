@@ -71,6 +71,11 @@ def is_available() -> bool:
 
 
 def render_js(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> str:
+    """렌더된 HTML만 돌려준다. 동작·예외·SSRF 관문은 `_render_with_status` 그대로."""
+    return _render_with_status(url, timeout=timeout)[0]
+
+
+def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple[str, int | None, dict[str, str]]:
     """URL을 headless Chromium으로 열어 JS 실행 후 렌더된 HTML을 반환한다.
 
     SSRF 가드(round-10 Post-Review Fix, P0 — 이 함수가 호출자와 무관한 독립
@@ -91,6 +96,9 @@ def render_js(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> str:
     - `sync_playwright()` 컨텍스트 매니저로 브라우저/컨텍스트/페이지를 모두
       with 블록 안에서 생성·정리한다(리소스 누수 방지 — 실패 시에도 반드시
       close된다).
+    - 함께 돌려주는 status는 `page.goto`가 받은 문서의 응답 상태다. 응답이 없거나
+      그 뒤 주소가 바뀌었으면(그 상태가 지금 화면의 것이 아니면) `None`이다.
+    - 셋째 값은 최종 주소의 쿠키 `{이름: 값}`(검증기의 차단 쿠키 판정용). 값은 로그·결과에 싣지 않는다.
     - `page.goto(url, wait_until="networkidle")`로 네트워크가 잠잠해질 때까지
       대기한 뒤 `page.content()`(DOM 직렬화 HTML, 하이드레이션 이후 상태)를
       반환한다.
@@ -143,7 +151,7 @@ def render_js(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> str:
                         # 2) 매 요청(리다이렉트 각 hop 포함) route 가로채기 검증.
                         page.route("**/*", _route_handler)
                         try:
-                            page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+                            response = page.goto(url, wait_until="networkidle", timeout=timeout_ms)
                         except (PlaywrightError, PlaywrightTimeoutError):
                             if ssrf_hit is not None:
                                 raise ssrf_hit
@@ -154,7 +162,9 @@ def render_js(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> str:
                             raise ssrf_hit
                         # 3) 최종 도달 URL(모든 리다이렉트 반영) 재검증.
                         _check_ssrf(page.url, stage="final")
-                        return page.content()
+                        status = response.status if response and response.url == page.url.split("#")[0] else None
+                        cookies = {c["name"]: c["value"] for c in context.cookies([page.url])}
+                        return page.content(), status, cookies
                     finally:
                         page.close()
                 finally:

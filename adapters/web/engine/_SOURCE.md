@@ -8,7 +8,8 @@
 - **설치일:** 2026-07-02
 - **이식 방식:** `engine/` 하위 전체 파일(`.py` ·
   `waf_profiles.yaml` · `templates/` · `tests/`)을 그대로 복사, `__pycache__`만 제외.
-- **이식 뒤 수정한 것:** 두 파일뿐이다. `executor.py`는 node 출력을 UTF-8로 읽고, `phase0.py`는
+- **이식 뒤 수정한 것:** 세 파일뿐이다. `validators.py`는 2xx이고 보이는 글이 1,000자 이상이면
+  SOFT 표지(`captcha` 등)를 확인 화면의 근거로 삼지 않는다. `executor.py`는 node 출력을 UTF-8로 읽고, `phase0.py`는
   yt-dlp를 현재 파이썬의 모듈로 호출하며 그 출력을 UTF-8로 주고받는다. 나머지는 원본 그대로다.
 - **가져오지 않은 것(의도적 제외):** 리포 루트의 `setup/`(설치 스크립트) ·
   `SKILL.md`(에이전트 스킬 래퍼) · `references/` · 다국어 `README.*.md` · `assets/`

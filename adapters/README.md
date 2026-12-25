@@ -8,7 +8,7 @@
 
 | 어댑터 | 출처(기반) | 고유값 | 상태 |
 |---|---|---|---|
-| [`facebook/`](facebook/) | **자체 작성(First-party, MIT)** `fb_scrape_playwright.py` + `fb_image_refetch.py` + `fb_video_refetch.py` | 풀사이즈 사진(`--deep`이면 사진 묶음 페이지까지) + 릴스 영상/음성 + 첫 댓글 1개 | 구현+라이브 검증 |
+| [`facebook/`](facebook/) | **자체 작성(First-party, MIT)** `fb_scrape_playwright.py` + `fb_image_refetch.py` + `fb_video_refetch.py` | 풀사이즈 사진(`--deep`이면 사진 묶음 페이지까지) + 릴스 영상/음성 + 첫 댓글 1개 / 선택(`--collector aside`): 자체 작성 `aside.py`로 로그인된 Aside 브라우저에서 글 1건 읽기 | 구현+라이브 검증 |
 | [`naver_blog/`](naver_blog/) | **자체 작성(First-party, MIT)** `naver_blog_scrape.py` | 글 한 건의 본문 + 메타 + 네이버가 내주는 가장 큰 크기의 이미지, 블로그 전체 목록 수집은 전용 CLI `scrape` (순수 표준 라이브러리) | 구현+라이브 검증 |
 | [`youtube/`](youtube/) | vendored 없음 — [yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp)(pip, Unlicense) 얇은 래핑 | 설명란·메타·미디어 + `--from-start`(라이브 처음부터) + 라이브 채팅 replay(전용 CLI `--with-chat`) + 자막 글(sipher 설치에 포함, 이 어댑터만 쓰면 `youtube-transcript-api`를 따로 설치) + 첫 댓글(`youtube-comment-downloader`를 따로 설치했을 때, 명령은 [README 「따로 설치할 것」](../README.ko.md#따로-설치할-것)). **MCP 비의존, 100% pip(Unlicense/MIT)** | 구현+라이브 검증 |
 | [`threads/`](threads/) | [vdite/threads-scraper](https://github.com/vdite/threads-scraper) fork(vendored, MIT) — [우리 fork](https://github.com/stepbyjason-lab/threads-scraper) | 기본은 fast 원글 작성자 수집 + rich-text·후속글 보존. `author_thread[]`는 출처 시각이 있을 때 원글 작성자의 게시 시간순이며, continuation은 stderr progress와 45초 예산 뒤 `partial` 결과를 제공. 타인 댓글은 `--all-comments`, 조건부 deep은 `--auto`, reply tree 크롤은 `--deep`(기본 최대 100쪽) | 구현+라이브 검증 |

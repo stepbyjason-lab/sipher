@@ -47,6 +47,7 @@ _ERRORS = _STOP | {
     "cleanup_failed",
     "download_rejected",
     "rate_limited",
+    "timeout",
 }
 
 
@@ -63,6 +64,7 @@ class InstagramAsideError(RuntimeError):
         wait_seconds: int | None = None,
     ):
         self.kind = kind
+        self.cleanup_failed = cleanup_failed
         self.status_code = status_code
         self.retry_at = retry_at
         self.wait_seconds = wait_seconds
@@ -218,8 +220,8 @@ def _file_lock(lock_path: Path, *, timeout: float):
 
 
 @contextmanager
-def _acquire_aside_slot():
-    limits = ASIDE_LIMITS
+def _acquire_aside_slot(limits: dict | None = None, *, name: str = "instagram-aside"):
+    limits = limits or ASIDE_LIMITS
     min_interval = float(limits["min_interval_seconds"])
     window_seconds = float(limits["window_seconds"])
     max_posts = int(limits["max_posts_per_window"])
@@ -227,8 +229,8 @@ def _acquire_aside_slot():
 
     guard_dir = _guard_dir()
     guard_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = guard_dir / "instagram-aside.lock"
-    state_path = guard_dir / "instagram-aside-state.json"
+    lock_path = guard_dir / f"{name}.lock"
+    state_path = guard_dir / f"{name}-state.json"
 
     with _file_lock(lock_path, timeout=lock_timeout):
         now = time.time()
@@ -273,7 +275,7 @@ def _call(script: str):
         raise InstagramAsideError(exc.kind, cleanup_failed=(exc.kind == "timeout")) from exc
 
 
-def _payload(cp) -> dict:
+def _payload(cp, *, prefix: str = PREFIX) -> dict:
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -287,10 +289,10 @@ def _payload(cp) -> dict:
         if not isinstance(run, dict):
             raise ValueError
         texts = [c["text"] for c in run["content"] if c.get("type") == "text"]
-        lines = [ln for t in texts for ln in t.splitlines() if ln.startswith(PREFIX)]
+        lines = [ln for t in texts for ln in t.splitlines() if ln.startswith(prefix)]
         if len(lines) != 1:
             raise ValueError
-        payload = json.loads(lines[0][len(PREFIX):], object_pairs_hook=unique)
+        payload = json.loads(lines[0][len(prefix):], object_pairs_hook=unique)
         kind = payload.get("status") if isinstance(payload, dict) else None
         if not isinstance(kind, str) or kind not in _ERRORS | {"ok"}:
             raise ValueError
@@ -464,7 +466,7 @@ def _download_one(url: str, dest: Path) -> bool:
         raise InstagramAsideError("redirect_rejected")
     if res.reason == "http_error":
         raise InstagramAsideError("download_rejected", status_code=res.status_code)
-    _log.warning("instagram aside: 미디어 내려받기 실패(%s): %s", res.reason, dest.name)
+    _log.warning("aside: 미디어 내려받기 실패(%s): %s", res.reason, dest.name)
     return False
 
 
@@ -474,7 +476,7 @@ def _mux_dash_av(video_path: Path, audio_path: Path, out_mux: Path) -> bool:
 
     ffmpeg = _ffmpeg_path()
     if not ffmpeg:
-        _log.warning("instagram aside: ffmpeg가 없어 DASH 무손실 병합을 완료할 수 없습니다")
+        _log.warning("aside: ffmpeg가 없어 DASH 무손실 병합을 완료할 수 없습니다")
         return False
     args = [
         ffmpeg,
@@ -503,13 +505,13 @@ def _mux_dash_av(video_path: Path, audio_path: Path, out_mux: Path) -> bool:
             shell=False,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
-        _log.warning("instagram aside: ffmpeg 무손실 병합 실패(%s)", type(exc).__name__)
+        _log.warning("aside: ffmpeg 무손실 병합 실패(%s)", type(exc).__name__)
         return False
     if cp.returncode != 0 or not out_mux.is_file():
-        _log.warning("instagram aside: ffmpeg 무손실 병합 비정상 종료(rc=%s)", cp.returncode)
+        _log.warning("aside: ffmpeg 무손실 병합 비정상 종료(rc=%s)", cp.returncode)
         return False
     if probe_audio(out_mux) is not True:
-        _log.warning("instagram aside: 병합 결과 오디오 스트림 검증 실패(%s)", out_mux.name)
+        _log.warning("aside: 병합 결과 오디오 스트림 검증 실패(%s)", out_mux.name)
         return False
     return True
 
@@ -543,7 +545,7 @@ def _download_video(item: dict, dest: Path) -> bool:
         need_mux = bool(dash_audio_url) and (audio_present is False or prog_url is None)
         if not need_mux:
             if prog_url is None and has_audio is True:
-                _log.warning("instagram aside: DASH 오디오 트랙이 없어 영상 병합을 중단합니다")
+                _log.warning("aside: DASH 오디오 트랙이 없어 영상 병합을 중단합니다")
                 return False
             tmp_vid.replace(dest)
             tmp_vid = None
