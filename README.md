@@ -423,8 +423,8 @@ The pipeline is **language-agnostic** and adapts to you automatically:
 - **YouTube comments**: If `youtube-comment-downloader` is missing ([Install separately](#install-separately)) or the lookup is refused,
   `meta.comments_label` is `"fetch_failed"`. The video, description and everything else are still
   returned.
-- **Generic web “complete” label**: A login or consent screen longer than 200 characters that comes
-  back shorter than the page's own text can be reported as a complete fetch, and so can a page whose
+- **Generic web `완전수집` (complete) label**: A login or consent screen longer than 200 characters that comes
+  back shorter than the page's own text can be reported in the footer as `완전성: 완전수집`, and so can a page whose
   menus alone exceed 200 characters when its script fails silently. If the body is not what you
   expected, open the URL in a browser to check.
 - **Multi-image OCR external judge latency**: When external free vision judges return HTTP
