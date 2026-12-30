@@ -34,12 +34,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+from . import auth
 from .scrape import (
+    FacebookBlockError,
     _ALLOWED_CDN_HOST,
     _MAX_IMG,
+    _PostVisit,
     _atomic_write,
     _img_filename,
+    _is_reel_url,
+    _post_identity_key,
     _redact,
+    raise_if_login_required,
     resolve_target,
 )
 
@@ -185,28 +191,113 @@ def download_fullsize(req: APIRequestContext, url: str, media_dir: Path,
 
 # ---- DOM 수집 (best-effort 브라우저 순회) ----
 
-def click_see_more(page: Page, max_clicks: int = 5) -> None:
-    """본문 '더 보기'/'See more' 토글 클릭(보이는 만큼). best-effort."""
-    sel = ('div[role="button"]:has-text("더 보기"), '
-           'div[role="button"]:has-text("See more")')
-    for _ in range(max_clicks):
-        try:
-            btn = page.locator(sel).first
-            if btn.is_visible(timeout=500):
-                btn.click(timeout=2000)
-                page.wait_for_timeout(400)
-            else:
+def _page_origin_key(url: str) -> tuple[str, str, int | None, str]:
+    """스킴·호스트·포트·끝 슬래시를 뺀 경로. 쿼리·프래그먼트·userinfo·기본 포트·끝 슬래시 차이는 무시한다."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port: int | None = parts.port
+    except ValueError:
+        return (scheme, parts.netloc.lower(), None, parts.path.rstrip("/"))
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    return (scheme, host, port, parts.path.rstrip("/"))
+
+
+def click_see_more(page: Page, max_clicks: int = 5, *, owner_token: str | None = None) -> None:
+    """포커스 게시물 본문의 '더 보기'/'See more' 토글 클릭(보이는 만큼). best-effort.
+
+    댓글 컨트롤('댓글 더 보기'·'답글 더 보기'), 중첩 댓글 article, 배경 피드 타 게시물,
+    링크(`a[href]`) 안이거나 링크를 품은 버튼은 누르지 않으며, 클릭 뒤 대상 주소(경로·식별 쿼리)가 바뀌면 즉시 중단한다.
+    """
+    fallback_sel = (
+        'div[role="button"]:not(a[href] *):not(:has(a[href])):text-is("더 보기"), '
+        'div[role="button"]:not(a[href] *):not(:has(a[href])):text-is("See more")'
+    )
+    origin = _post_identity_key(page.url)
+    can_eval = hasattr(page, "evaluate")
+    mark_js = r"""(ownerToken) => {
+        document.querySelectorAll('[data-sipher-body-more]').forEach(el => el.removeAttribute('data-sipher-body-more'));
+        const allArts = Array.from(document.querySelectorAll('div[role="article"]'))
+            .filter(a => !a.closest('[role="complementary"]'));
+        const outerArts = allArts.filter(a => !(a.parentElement && a.parentElement.closest('div[role="article"]')));
+        const dlgOuter = outerArts.filter(a => Boolean(a.closest('[role="dialog"]')));
+        let roots = [];
+        if (dlgOuter.length > 0) {
+            roots = dlgOuter;
+        } else if (outerArts.length > 0) {
+            if (ownerToken) {
+                const hit = outerArts.find(a => {
+                    const h = a.querySelector('h2 a[href], h3 a[href], h4 a[href]');
+                    const href = (h && h.getAttribute('href')) || '';
+                    return href.includes('/' + ownerToken) || href.includes('id=' + ownerToken);
+                });
+                roots = hit ? [hit] : outerArts;
+            } else {
+                roots = outerArts;
+            }
+        } else {
+            const main = document.querySelector('[role="main"]');
+            roots = [main || document.body || document.documentElement];
+        }
+        const toggleRe = /^(?:더\s*보기|See\s+more)$/i;
+        for (const root of roots) {
+            if (!root || !root.querySelectorAll) continue;
+            const isArtRoot = Boolean(root.matches && root.matches('div[role="article"]'));
+            for (const btn of root.querySelectorAll('div[role="button"]')) {
+                if (btn.closest('a[href]') || btn.querySelector('a[href]')) continue;
+                if (btn.closest('[role="complementary"]')) continue;
+                if (isArtRoot && btn.closest('div[role="article"]') !== root) continue;
+                if (!btn.getClientRects || btn.getClientRects().length === 0) continue;
+                const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+                if (!toggleRe.test(txt)) continue;
+                btn.setAttribute('data-sipher-body-more', '1');
+                return true;
+            }
+        }
+        return false;
+    }"""
+    try:
+        for _ in range(max_clicks):
+            try:
+                if can_eval:
+                    if not page.evaluate(mark_js, owner_token):
+                        return
+                    btn = page.locator('[data-sipher-body-more="1"]').first
+                else:
+                    btn = page.locator(fallback_sel).first
+                if btn.is_visible(timeout=500):
+                    btn.click(timeout=2000)
+                    page.wait_for_timeout(400)
+                    if _post_identity_key(page.url) != origin:
+                        _log.warning("더 보기 클릭 뒤 경로가 바뀌어 중단함 %s", _redact(page.url))
+                        return
+                else:
+                    return
+            except Exception:  # 토글 없음/가려짐 — 정상 종료
                 return
-        except Exception:  # 토글 없음/가려짐 — 정상 종료
-            return
+    finally:
+        if can_eval:
+            try:
+                page.evaluate(
+                    "() => document.querySelectorAll('[data-sipher-body-more]').forEach(el => el.removeAttribute('data-sipher-body-more'))"
+                )
+            except Exception:
+                pass
 
 
 def extract_post_text(page: Page) -> str:
-    """더보기 클릭 후 가장 긴 article 본문 추출. 실패 시 빈 문자열."""
+    """더보기 클릭 후 포커스(대화상자 우선, 없으면 가장 긴 외곽) article 본문 추출(댓글 패널 제외)."""
     try:
         return page.evaluate(r"""() => {
+            const all = Array.from(document.querySelectorAll('div[role="article"]'))
+                .filter(a => !a.closest('[role="complementary"]'));
+            const outer = all.filter(a => !(a.parentElement && a.parentElement.closest('div[role="article"]')));
+            const dlgOuter = outer.filter(a => Boolean(a.closest('[role="dialog"]')));
+            const pool = dlgOuter.length ? dlgOuter : (outer.length ? outer : all);
             let best = ''; let bestLen = 0;
-            document.querySelectorAll('div[role="article"]').forEach(a => {
+            pool.forEach(a => {
                 const t = a.innerText || '';
                 if (t.length > bestLen) { bestLen = t.length; best = t; }
             });
@@ -366,10 +457,13 @@ def collect_photo_viewer_urls(page: Page, ctx: BrowserContext,
                 viewer.goto(f"{base_url}/media/set/?set={first_set}",
                             wait_until="domcontentloaded", timeout=25000)
                 viewer.wait_for_timeout(2000)
+                raise_if_login_required(viewer)
                 for fb in _extract_fbids(viewer):
                     if fb not in seen_fbid:
                         seen_fbid.add(fb)
                         photo_links.append({"fbid": fb, "set": first_set, "href": ""})
+            except (auth.AuthError, FacebookBlockError):
+                raise
             except Exception as exc:
                 _log.debug("set URL 방문 실패 — %s", type(exc).__name__)
 
@@ -395,6 +489,7 @@ def collect_photo_viewer_urls(page: Page, ctx: BrowserContext,
             try:
                 viewer.goto(viewer_url, wait_until="domcontentloaded", timeout=25000)
                 viewer.wait_for_timeout(1500)
+                raise_if_login_required(viewer)
                 imgs = viewer.evaluate(r"""() => {
                     const out = [];
                     document.querySelectorAll('img').forEach(im => {
@@ -405,6 +500,8 @@ def collect_photo_viewer_urls(page: Page, ctx: BrowserContext,
                     });
                     return out;
                 }""") or []
+            except (auth.AuthError, FacebookBlockError):
+                raise
             except Exception as exc:
                 _log.debug("viewer 페이지 처리 실패 — %s", type(exc).__name__)
                 continue
@@ -432,11 +529,13 @@ def _is_allowed_target(url: str) -> bool:
 
 def enrich_post_images(ctx: BrowserContext, permalink: str, *,
                        media_dir: str | Path | None = None,
-                       max_photos: int = 80, deep: bool = False) -> dict:
+                       max_photos: int = 80, deep: bool = False,
+                       _visit: _PostVisit | None = None) -> dict:
     """permalink 1건 → 풀사이즈 이미지 보강 결과 dict.
 
-    인증된 ctx(auth.authenticated_context)로 permalink 재방문 → viewer 풀사이즈 회수
+    인증된 ctx(auth.authenticated_context)로 permalink 방문 → viewer 풀사이즈 회수
     → article 백업 → 우선순위 dedup → media_dir 지정 시 다운로드(upgrade-only).
+    _visit이 주어지면 초기 goto 전부터 영상 요청 캡처 리스너를 붙이고 열린 페이지를 후속 단계에 넘긴다.
     deep=True면 앨범 set 전체 확장(과수집 위험, 옵트인). 기본은 article 한정.
     반환: {permalink, text, image_urls, local_images, fullsize_label, photo_count}.
     """
@@ -447,22 +546,68 @@ def enrich_post_images(ctx: BrowserContext, permalink: str, *,
         media.mkdir(parents=True, exist_ok=True)
 
     page = ctx.new_page()
+    if _visit is not None:
+        _visit.attach_video_capture(page)
+    keep_open = False
     label = "none"
     text = ""
     image_urls: list[str] = []
     _log.info("이미지 보강 시작 — 페이지 로딩 %s", _redact(url))
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        wait_sel = (
+            'div[role="complementary"], div[role="main"]'
+            if (_is_reel_url(page.url) or _is_reel_url(url))
+            else 'div[role="article"]'
+        )
         try:
-            page.wait_for_selector('div[role="article"]', timeout=8000)
+            page.wait_for_selector(wait_sel, timeout=8000)
         except Exception:
-            _log.debug("article 미로딩(계속) %s", _redact(url))
+            _log.debug("컨테이너 미로딩(계속) %s", _redact(url))
         page.wait_for_timeout(900)
+        raise_if_login_required(page)
+        if _visit is not None:
+            _visit.bind_loaded_page(page)
         # 리졸브된 URL(share→실 permalink)에서 글 주인 추출 → 포커스 글 article만 스코프
         owner = _owner_token(page.url)
         _log.info("포커스 글 주인=%s (포커스 글 article에만 한정 수집)", owner or "미상(전체폴백)")
-        click_see_more(page)
-        text = extract_post_text(page) or extract_reel_text(page)
+        pre_url = page.url
+        pre_key = _post_identity_key(pre_url)
+        pre_dialogs = _PostVisit._count_dialogs(page)
+        if _visit is not None:
+            _visit.collapsed_snippet = (extract_post_text(page) or "")[:80] or None
+
+        click_see_more(page, owner_token=owner)
+        raise_if_login_required(page)
+        drifted = (
+            _post_identity_key(page.url) != pre_key
+            or _PostVisit._count_dialogs(page) > pre_dialogs
+        )
+        if drifted:
+            text = ""
+        else:
+            text = extract_post_text(page) or extract_reel_text(page)
+            raise_if_login_required(page)
+            if (
+                _post_identity_key(page.url) != pre_key
+                or _PostVisit._count_dialogs(page) > pre_dialogs
+            ):
+                drifted = True
+                text = ""
+
+        if drifted:
+            if _visit is not None:
+                _visit.captured_videos.clear()
+            page.goto(pre_url, wait_until="domcontentloaded", timeout=30000)
+            try:
+                page.wait_for_selector(wait_sel, timeout=8000)
+            except Exception:
+                _log.debug("복구 컨테이너 미로딩(계속) %s", _redact(pre_url))
+            page.wait_for_timeout(400)
+            raise_if_login_required(page)
+            if _visit is not None:
+                _visit.bind_loaded_page(page)
+            owner = _owner_token(page.url)
 
         viewer_urls = collect_photo_viewer_urls(page, ctx, owner_token=owner,
                                                 max_photos=max_photos, deep=deep)
@@ -479,11 +624,18 @@ def enrich_post_images(ctx: BrowserContext, permalink: str, *,
                 continue
             seen_path.add(p)
             image_urls.append(u)
+        keep_open = _visit is not None
     finally:
-        try:
-            page.close()
-        except Exception as exc:
-            _log.debug("page.close 실패 — %s", type(exc).__name__)
+        if not keep_open:
+            if _visit is not None and _visit.page is page:
+                _visit.close()
+            else:
+                if _visit is not None:
+                    _visit.detach_video_capture()
+                try:
+                    page.close()
+                except Exception as exc:
+                    _log.debug("page.close 실패 — %s", type(exc).__name__)
 
     local_images: list[str] = []
     if media is not None and image_urls:

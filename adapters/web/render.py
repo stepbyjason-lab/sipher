@@ -22,8 +22,11 @@ P0). 이 모듈은 더 이상 "호출자가 이미 검증한 URL만 준다"는 �
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from urllib.parse import urldefrag
 
 from .engine import safety as _safety
+from .engine.validators import _abck_unresolved
 
 _log = logging.getLogger(__name__)
 
@@ -70,12 +73,23 @@ def is_available() -> bool:
     return True
 
 
+@dataclass
+class _RenderResult:
+    html: str
+    final_url: str
+    status: int | None
+    headers: dict | None
+    response_body: str | None
+    cookie_blocked: bool | None
+    confirmed: bool
+
+
 def render_js(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> str:
-    """렌더된 HTML만 돌려준다. 동작·예외·SSRF 관문은 `_render_with_status` 그대로."""
-    return _render_with_status(url, timeout=timeout)[0]
+    """Render HTML as a string, retaining the public interface."""
+    return _render_details(url, timeout=timeout).html
 
 
-def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple[str, int | None, dict[str, str]]:
+def _render_details(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> _RenderResult:
     """URL을 headless Chromium으로 열어 JS 실행 후 렌더된 HTML을 반환한다.
 
     SSRF 가드(round-10 Post-Review Fix, P0 — 이 함수가 호출자와 무관한 독립
@@ -96,9 +110,6 @@ def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple
     - `sync_playwright()` 컨텍스트 매니저로 브라우저/컨텍스트/페이지를 모두
       with 블록 안에서 생성·정리한다(리소스 누수 방지 — 실패 시에도 반드시
       close된다).
-    - 함께 돌려주는 status는 `page.goto`가 받은 문서의 응답 상태다. 응답이 없거나
-      그 뒤 주소가 바뀌었으면(그 상태가 지금 화면의 것이 아니면) `None`이다.
-    - 셋째 값은 최종 주소의 쿠키 `{이름: 값}`(검증기의 차단 쿠키 판정용). 값은 로그·결과에 싣지 않는다.
     - `page.goto(url, wait_until="networkidle")`로 네트워크가 잠잠해질 때까지
       대기한 뒤 `page.content()`(DOM 직렬화 HTML, 하이드레이션 이후 상태)를
       반환한다.
@@ -113,7 +124,7 @@ def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple
     try:
         from playwright.sync_api import sync_playwright, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
     except ImportError as e:
-        raise RenderError(f"playwright 미설치 — `pip install playwright` 및 `playwright install chromium` 필요: {e}") from e
+        raise RenderError(f"playwright 미설치 — Chrome 렌더를 사용할 수 없음: {e}") from e
 
     # 1) 진입 시점 검증 — 호출자가 어디서 왔든 여기가 최종 관문.
     _check_ssrf(url, stage="entry")
@@ -139,19 +150,27 @@ def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple
 
     try:
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(channel="chrome", headless=True)
-            except PlaywrightError:
-                browser = pw.chromium.launch(headless=True)
+            browser = pw.chromium.launch(channel="chrome", headless=True)
             try:
                 context = browser.new_context()
                 try:
                     page = context.new_page()
                     try:
+                        document_responses = []
+                        document_changes = []
+                        def track_response(response):
+                            request = response.request
+                            if request.is_navigation_request() and request.frame == page.main_frame:
+                                document_responses.append(response)
+                        def track_navigation(frame):
+                            if frame == page.main_frame:
+                                document_changes.append(frame.url)
+                        page.on("response", track_response)
+                        page.on("framenavigated", track_navigation)
                         # 2) 매 요청(리다이렉트 각 hop 포함) route 가로채기 검증.
                         page.route("**/*", _route_handler)
                         try:
-                            response = page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+                            page.goto(url, wait_until="networkidle", timeout=timeout_ms)
                         except (PlaywrightError, PlaywrightTimeoutError):
                             if ssrf_hit is not None:
                                 raise ssrf_hit
@@ -161,10 +180,28 @@ def _render_with_status(url: str, *, timeout: int = _DEFAULT_TIMEOUT_S) -> tuple
                             # 시도했다 — 결과를 신뢰하지 않고 정직하게 실패 처리.
                             raise ssrf_hit
                         # 3) 최종 도달 URL(모든 리다이렉트 반영) 재검증.
-                        _check_ssrf(page.url, stage="final")
-                        status = response.status if response and response.url == page.url.split("#")[0] else None
-                        cookies = {c["name"]: c["value"] for c in context.cookies([page.url])}
-                        return page.content(), status, cookies
+                        final_url = page.url
+                        _check_ssrf(final_url, stage="final")
+                        before = len(document_changes)
+                        html = page.content()
+                        after_url = page.url
+                        response = document_responses[-1] if document_responses else None
+                        confirmed = bool(response and before == len(document_changes)
+                                         and urldefrag(final_url)[0] == urldefrag(after_url)[0]
+                                         and urldefrag(response.url)[0] == urldefrag(after_url)[0])
+                        status = response.status if confirmed else None
+                        headers = None
+                        response_body = None
+                        cookie_blocked = None
+                        if confirmed:
+                            try:
+                                headers = response.all_headers()
+                                response_body = response.text()
+                                cookies = {c['name']: c['value'] for c in context.cookies([after_url])}
+                                cookie_blocked = _abck_unresolved(cookies)
+                            except Exception:
+                                confirmed = False
+                        return _RenderResult(html, after_url, status, headers, response_body, cookie_blocked, confirmed)
                     finally:
                         page.close()
                 finally:

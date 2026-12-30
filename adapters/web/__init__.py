@@ -16,8 +16,8 @@ sipher 내부(core.*)를 import 하지 않는 깨끗한 경계(threads/instagram
   절대 트리거하지 않음). curl_cffi 기반 WAF 프로파일 그리드가 정적 HTML을 확보한다.
 - **Tier2**: Tier1 결과가 "SSR 껍데기 의심"(§_looks_like_ssr_shell)이면
   `adapters.web.render.render_js`(Python playwright, headless Chromium)로 승격해
-  JS 실행 후 DOM을 재추출한다. 2xx이고 검증기를 통과한 렌더가 정적 글보다 긴 글을 내지
-  못하면(정적 글과 렌더 글이 200자 이상일 때) 의심이 반증된 것으로 보고 `ok`로 적는다. `js="auto"`(기본)/`js=False`(tier1 고정)/
+  JS 실행 후 DOM을 재추출한다. 검증된 렌더가 정적 글보다 긴 글을 내지 못하면(정적 글이
+  200자 이상이고 렌더 글도 200자 이상일 때) 의심이 반증된 것으로 보고 `ok`로 적는다. `js="auto"`(기본)/`js=False`(tier1 고정)/
   `js=True`(강제 승격) 3-way opt.
 
 보안(round-10 Post-Review Fix, P0 — 독립 리뷰가 `js=True` 강제 경로에서 engine의
@@ -50,14 +50,15 @@ import logging
 import re
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from types import SimpleNamespace
 from typing import Literal
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+from .structured import extract as _extract_structured
 from .engine import fetch as _engine_fetch
 from .engine import safety as _safety
-from .engine.validators import validate
-from .render import RenderError, SSRFBlockedError, is_available as _playwright_available, _render_with_status
+from .engine.validators import TERMINAL_NONSUCCESS, validate
+from .render import RenderError, SSRFBlockedError, is_available as _playwright_available, render_js, _render_details
 
 __all__ = ["fetch", "parse_url", "normalize"]
 
@@ -220,6 +221,32 @@ def _engine_ssrf_reason(engine_result) -> str | None:  # noqa: ANN001 — engine
     return None
 
 
+def _rendered_page_verified(rendered) -> bool:
+    """Require a verified document response and reject validator block evidence."""
+    if (not rendered.confirmed or rendered.status is None or not 200 <= rendered.status < 300
+            or rendered.headers is None or rendered.response_body is None
+            or rendered.cookie_blocked is not False):
+        return False
+    for html in (rendered.response_body, rendered.html):
+        try:
+            verdict = validate(SimpleNamespace(status_code=rendered.status, text=html,
+                                               headers=rendered.headers, cookies={}))
+        except Exception:
+            return False
+        if not verdict.ok and not (verdict.reasons and all(r.startswith('tiny_body:') for r in verdict.reasons)):
+            return False
+    return True
+
+
+def _rendered_content_acceptable(rendered) -> bool:
+    """Verified, and the script added something to the document."""
+    if not _rendered_page_verified(rendered):
+        return False
+    original = ' '.join(strip_html(rendered.response_body).split())
+    enriched = ' '.join(strip_html(rendered.html).split())
+    return bool(enriched and enriched != original)
+
+
 def parse_url(url: str) -> str:
     """http(s) URL만 허용(SSRF 방어 — round-10 Post-Review Fix 이후 어댑터 레벨
     독립 가드로 강화). 스킴이 http/https가 아니거나 호스트가 없거나, 사설/루프백/
@@ -251,7 +278,7 @@ def parse_url(url: str) -> str:
     return s
 
 
-def fetch(
+def _fetch_page(
     url: str,
     *,
     js: JsMode = "auto",
@@ -285,6 +312,9 @@ def fetch(
     body_text = strip_html(raw_html)
     engine_ok = engine_result.ok
     ssrf_reason = _engine_ssrf_reason(engine_result)
+    terminal = getattr(engine_result, "stop_reason", "") in {v.value for v in TERMINAL_NONSUCCESS}
+    if terminal:
+        engine_ok = False
 
     tier_used = 1
     js_error: str | None = None
@@ -298,9 +328,9 @@ def fetch(
     shell_suspected = _looks_like_ssr_shell(
         body_text=body_text, verdict=engine_result.verdict, raw_html=raw_html
     )
-    should_promote = (js is True) or (js == "auto" and engine_ok and shell_suspected)
+    should_promote = not terminal and ((js is True) or (js == "auto" and shell_suspected))
 
-    if js is True and not engine_ok:
+    if js is True and not engine_ok and not terminal:
         # 강제 렌더(js=True)는 tier1이 완전히 실패했어도 시도한다 — 사용자가
         # 명시적으로 요청한 경로이므로 시간 낭비를 감수하고 마지막 기회를 준다.
         # 단, SSRF로 실패한 경우는 예외(바로 아래에서 should_promote를 되돌림)
@@ -322,21 +352,23 @@ def fetch(
             _log.info("web: %s", js_error)
         else:
             try:
-                rendered_html, status, cookies = _render_with_status(canonical, timeout=_DEFAULT_JS_TIMEOUT_S)
+                rendered = _render_details(canonical, timeout=_DEFAULT_JS_TIMEOUT_S)
+                rendered_html = rendered.html
                 rendered_text = strip_html(rendered_html)
-                if len(rendered_text.strip()) > len(body_text.strip()):
+                if _rendered_content_acceptable(rendered):
                     body_text = rendered_text
                     raw_html = rendered_html
                     tier_used = 2
+                    result_url = rendered.final_url
                     engine_ok = True  # tier2가 살려냈으면 최종적으로는 성공
                 else:
-                    # 렌더링해도 개선이 없으면 tier1 결과를 유지(더 긴 쪽 채택 —
-                    # 렌더 실패로 빈 페이지가 나오는 경우까지 방어). 2xx이고 검증기를 통과한
-                    # 렌더가 더 긴 글을 내지 못했으면 껍데기 의심은 반증된 것이다.
-                    if (len(rendered_text.strip()) >= _SSR_SHELL_MIN_CHARS  # 이 분기는 정적 글보다 길지 않다
-                            and status is not None and 200 <= status < 300
-                            and validate(SimpleNamespace(status_code=status, text=rendered_html,
-                                                         headers={}, cookies=cookies)).ok):
+                    # 렌더링해도 개선이 없으면 tier1 결과를 유지한다. 검증된 렌더가 더 긴 글을
+                    # 내지 못했다면 껍데기 의심은 반증된 것이다. 짧은 차단·동의 화면이 반증이
+                    # 되지 않도록 채택 검증보다 좁게 본다(tiny_body 불허, 렌더 글도 하한 이상).
+                    if (_rendered_page_verified(rendered)
+                            and validate(SimpleNamespace(status_code=rendered.status, text=rendered.html,
+                                                         headers=rendered.headers, cookies={})).ok
+                            and _SSR_SHELL_MIN_CHARS <= len(rendered_text.strip()) <= len(body_text.strip())):
                         shell_suspected = False
             except SSRFBlockedError as e:
                 # render.py 자체의 독립 SSRF 관문이 차단한 경우 — "js_rendered"로
@@ -365,7 +397,7 @@ def fetch(
     else:
         content_label = "ok"
 
-    return normalize(
+    result = normalize(
         source=url,
         canonical_url=canonical,
         body_text=body_text,
@@ -373,9 +405,54 @@ def fetch(
         content_label=content_label,
         engine_ok=engine_result.ok if ssrf_reason is None else False,
         engine_verdict=engine_result.verdict,
-        final_url=engine_result.final_url,
+        final_url=result_url if tier_used == 2 else engine_result.final_url,
         js_error=js_error,
     )
+    return result, raw_html
+
+
+def fetch(url: str, *, js: JsMode = "auto", media_dir: str | None = None,
+          timeout: int = _DEFAULT_TIMEOUT_S, max_pages: int = 3) -> dict:
+    """Collect a bounded sequence of same-origin generic web pages."""
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= 10:
+        raise ValueError("max_pages must be an integer between 1 and 10")
+    first_url = parse_url(url)
+    origin = urlsplit(first_url)
+    origin_key = (origin.scheme.lower(), origin.hostname, origin.port or (443 if origin.scheme.lower() == "https" else 80))
+    seen = set()
+    pages = []
+    items = []
+    next_url = first_url
+    first = None
+    for _ in range(max_pages):
+        if next_url in seen:
+            break
+        seen.add(next_url)
+        page, html = _fetch_page(next_url, js=js, media_dir=media_dir, timeout=timeout)
+        if first is None:
+            first = page
+        if page["meta"]["content_label"] in ("failed", "ssrf_blocked"):
+            if pages:
+                pages.append({"url": next_url, "body_text": "", "content_label": page["meta"]["content_label"], "items": []})
+            break
+        base = page["meta"]["final_url"] or next_url
+        seen.add(base)
+        page_items, candidate = _extract_structured(html, base)
+        pages.append({"url": base, "body_text": page["body_text"], "content_label": page["meta"]["content_label"], "items": page_items})
+        items.extend(page_items)
+        if not candidate or candidate in seen:
+            break
+        parts = urlsplit(candidate)
+        key = (parts.scheme.lower(), parts.hostname, parts.port or (443 if parts.scheme.lower() == "https" else 80))
+        if key != origin_key:
+            break
+        try:
+            next_url = parse_url(candidate)
+        except ValueError:
+            break
+    first["items"] = items
+    first["pages"] = pages
+    return first
 
 
 def normalize(

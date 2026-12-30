@@ -1,0 +1,23 @@
+{
+  "name": "sipher",
+  "displayName": "Sipher",
+  "version": "0.1.13",
+  "description": "Siphon and normalize SNS posts (Threads, Instagram, Facebook, YouTube, TikTok, X, Naver Blog), web articles, and local documents, images (OCR), audio, and video into Markdown or JSON.",
+  "category": "Productivity",
+  "keywords": [
+    "sipher",
+    "markdown",
+    "ocr",
+    "transcription",
+    "scraper",
+    "sns",
+    "skills"
+  ],
+  "author": {
+    "name": "stepbyjason-lab",
+    "url": "https://github.com/stepbyjason-lab"
+  },
+  "homepage": "https://github.com/stepbyjason-lab/sipher",
+  "repository": "https://github.com/stepbyjason-lab/sipher",
+  "license": "MIT"
+}

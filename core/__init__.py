@@ -210,7 +210,9 @@ def fetch(
     is_instagram = host == "instagram"
     if collector == "instaloader" and not is_instagram:
         raise ValueError("collector='instaloader'는 Instagram 주소에만 씁니다")
-    if collector == "aside" and host not in ("instagram", "facebook"):
+    if collector == "aside" and host not in ("instagram", "facebook", "tiktok"):
+        raise ValueError("collector='aside'는 Instagram·Facebook·TikTok 주소에만 씁니다")
+    if collector == "aside" and host == "tiktok":
         # 별도 opt-in 경로: smart의 다운로드 기본값을 주입하지 않는다.
         from adapters.tiktok.aside import fetch as fetch_aside
 
@@ -240,7 +242,7 @@ def fetch(
             platform, kwargs, smart=smart, download=download, comments=comments, transcribe=transcribe
         )
         # R52b: Instagram 기본 경로는 aside다. instaloader는 명시 선택으로만 돈다(자동 폴백 없음).
-        # Facebook은 collector="aside"를 명시했을 때만 aside로 간다.
+        # R52c: Facebook은 collector="aside"를 명시했을 때만 aside로 간다.
         use_aside = collector != "instaloader" if platform == "instagram" else collector == "aside"
         module = f"{platform}.aside" if use_aside else platform
         result = _adapter_fetch(module)(url, **kwargs)

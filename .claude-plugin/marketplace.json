@@ -1,0 +1,34 @@
+{
+  "name": "sipher",
+  "owner": {
+    "name": "stepbyjason-lab"
+  },
+  "metadata": {
+    "description": "Unified SNS, web, document, OCR, and transcription collector outputting normalized Markdown and JSON."
+  },
+  "plugins": [
+    {
+      "name": "sipher",
+      "source": "./",
+      "description": "Unified SNS, web, document, OCR, and transcription collector outputting normalized Markdown and JSON.",
+      "version": "0.1.13",
+      "author": {
+        "name": "stepbyjason-lab"
+      },
+      "homepage": "https://github.com/stepbyjason-lab/sipher",
+      "repository": "https://github.com/stepbyjason-lab/sipher",
+      "license": "MIT",
+      "keywords": [
+        "sipher",
+        "markdown",
+        "ocr",
+        "transcription",
+        "scraper",
+        "sns",
+        "skills"
+      ],
+      "category": "productivity",
+      "strict": false
+    }
+  ]
+}

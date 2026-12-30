@@ -25,16 +25,22 @@ from pathlib import Path
 
 import requests
 
+from . import paths as _paths
 from .lang import resolve_lang
 
 __all__ = ["ocr_image", "is_available", "OcrError"]
 
 _log = logging.getLogger(__name__)
 
-_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = _DEFAULT_ROOT
 _TIMEOUT_SECONDS = 60
 _MAX_RETRIES = 2
 _RETRY_DELAY_SECONDS = 3
+
+
+def _env_file() -> Path:
+    return _paths.env_file(_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 # OCR 추출 범위는 사용자 언어(SIPHER_LANG)와 무관하게 항상 "언어 불문 전량"이다 —
 # resolve_lang()은 지시문의 언어(가독성)만 정하지, 추출 대상 언어를 한정하지 않는다.
@@ -64,19 +70,7 @@ class OcrError(RuntimeError):
 
 def _load_env_file(path: Path) -> dict[str, str]:
     """`.env.local` 형식(`KEY=VALUE`, `#` 주석)을 dict로 읽는다. 파일 없으면 빈 dict."""
-    env: dict[str, str] = {}
-    if not path.exists():
-        return env
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and value:
-            env[key] = value
-    return env
+    return _paths.load_env_file(path)
 
 
 def _first_google_model(raw: str) -> str:
@@ -99,7 +93,7 @@ def _config() -> tuple[str | None, str]:
     """
     import os
 
-    env = _load_env_file(_ROOT / ".env.local")
+    env = _load_env_file(_env_file())
     key = env.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
     roster = env.get("OCR_CANDIDATES") or os.environ.get("OCR_CANDIDATES", "")
     model = _first_google_model(roster)

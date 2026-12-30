@@ -21,16 +21,22 @@ import re
 import sys
 from pathlib import Path
 
+from . import paths as _paths
+
 __all__ = ["resolve_lang"]
 
 _log = logging.getLogger(__name__)
 
 _ROOT = Path(__file__).resolve().parent.parent
-_ENV_FILE = _ROOT / ".env.local"
+_ENV_FILE: Path | None = None  # 테스트에서 임시 경로로 덮어쓸 때만 사용
 _FALLBACK = "en"
 _SUBTAG_RE = re.compile(r"^[a-z]{2,3}$")
 
 _cached: str | None = None  # 프로세스당 1회 결정
+
+
+def _env_file() -> Path:
+    return _ENV_FILE if _ENV_FILE is not None else _paths.env_file(_ROOT)
 
 
 def _normalize(raw: str | None) -> str | None:
@@ -50,9 +56,10 @@ def _normalize(raw: str | None) -> str | None:
 def _read_env_file() -> str | None:
     """`.env.local`의 SIPHER_LANG 값(정규화 후) 또는 None. 파일 없거나 파싱 실패 시 None."""
     try:
-        if not _ENV_FILE.exists():
+        env_path = _env_file()
+        if not env_path.exists():
             return None
-        for line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+        for line in env_path.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -98,16 +105,18 @@ def _detect_os_locale() -> str | None:
 def _persist(lang: str) -> None:
     """감지된 lang을 `.env.local`에 append 기록(첫 실행 1회). 실패는 degrade — 예외 안 던짐."""
     try:
+        env_path = _env_file()
         prefix = ""
-        if _ENV_FILE.exists():
-            existing = _ENV_FILE.read_text(encoding="utf-8")
+        if env_path.exists():
+            existing = env_path.read_text(encoding="utf-8-sig")
             if "SIPHER_LANG" in existing:  # 경합 방어 — 이미 있으면 손대지 않음
                 return
             prefix = "" if (not existing or existing.endswith("\n")) else "\n"
-        with _ENV_FILE.open("a", encoding="utf-8") as f:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        with env_path.open("a", encoding="utf-8") as f:
             f.write(f"{prefix}# sipher 언어(OS locale 자동감지, 첫 실행 시 기록 — 자유롭게 수정)\n"
                     f"SIPHER_LANG={lang}\n")
-        _log.info("SIPHER_LANG=%s 를 .env.local에 기록(첫 실행 감지)", lang)
+        _log.info("SIPHER_LANG=%s 를 %s에 기록(첫 실행 감지)", lang, env_path)
     except OSError as exc:
         _log.debug(".env.local 기록 실패(감지값은 그대로 사용) — %s", type(exc).__name__)
 

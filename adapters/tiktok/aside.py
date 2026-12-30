@@ -1,7 +1,6 @@
 """R52a: explicit, read-only TikTok collection through the user's Aside browser.
 
-Operator preflight: at most two intentional requests/account/KST day, including
-source checks, retries and other work. Unknown remaining budget means do not run.
+Stop immediately on any login, captcha, or account-warning screen.
 There is deliberately no persistent counter, lock, cookie or login-file access.
 DOM selectors and actual first-comment order still require chair live acceptance.
 """
@@ -182,7 +181,6 @@ def fetch(url: str, *, download: bool = False, comments: bool | None = None) -> 
     executable = _executable()
     script = Path(__file__).with_name("aside_extract.js").read_text(encoding="utf-8")
     script = script.replace("__SIPHER_URL_JSON__", json.dumps(source))
-    print("TikTok aside: 새 탭 1개를 열어 읽습니다. 계정당 KST 하루 2회 잔여는 운영자가 "
-          "먼저 확인해야 하며 불명확하면 실행을 취소하세요. 첫 계정 경고에서 즉시 중단합니다.",
+    print("TikTok aside: 새 탭 1개를 열어 읽습니다. 로그인·캡차·계정 경고 화면이 나오면 즉시 중단합니다.",
           file=sys.stderr, flush=True)
     return _normalize(_payload(_run(executable, script)), source)

@@ -55,7 +55,10 @@ _OPTIONS: list[str] = [
 ]
 _DUMP_TIMEOUT = 180
 _DOWNLOAD_TIMEOUT = 600
-_ROOT = Path(__file__).resolve().parents[2]  # 사본 루트(.env.local 위치)
+from core import paths as _paths
+
+_DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = _DEFAULT_ROOT  # 테스트가 임시 루트로 교체할 때만 변경
 _AUTH_ERRORS = {"AuthRequired", "AuthorizationError"}
 _VIDEO_TYPES = {"video", "animated_gif"}
 
@@ -97,24 +100,8 @@ def _cookies_file() -> Path | None:
 
 
 def _login_path(key: str) -> Path | None:
-    """로그인 파일 경로: 사본 루트 `.env.local`의 `key` → 같은 이름의 환경변수 순. 미설정이면 None.
-
-    상대경로는 사본 루트 기준으로 푼다. 어댑터 사이 공용 규칙이지만 각 어댑터가 sipher 내부를
-    import 하지 않도록 어댑터마다 같은 함수를 둔다.
-    """
-    value = None
-    env_local = _ROOT / ".env.local"
-    if env_local.is_file():
-        # utf-8-sig: 메모장 등이 붙인 BOM이 첫 키 이름에 섞이지 않게 한다.
-        for line in env_local.read_text(encoding="utf-8-sig").splitlines():
-            name, sep, raw = line.strip().partition("=")
-            if sep and name.strip() == key:
-                value = raw.strip().strip('"').strip("'") or None
-    value = value or os.environ.get(key)
-    if not value:
-        return None
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else _ROOT / path
+    """로그인 파일 경로 — `core.paths.login_path()` 단일 정본을 사용한다."""
+    return _paths.login_path(key, root=_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 
 def _run(args: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:

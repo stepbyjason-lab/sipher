@@ -33,16 +33,21 @@ from pathlib import Path
 
 import requests
 
-from . import llm_free
+from . import llm_free, paths as _paths
 from .llm_free import OcrError, _QuotaExhausted, _RateLimited, _redact
 
 __all__ = ["ocr_image_ensemble", "is_available"]
 
 _log = logging.getLogger(__name__)
 
-_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = _DEFAULT_ROOT
 _NIM_BASE_DEFAULT = "https://integrate.api.nvidia.com/v1"
 _TIMEOUT = 120
+
+
+def _env_file() -> Path:
+    return _paths.env_file(_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 # OCR 프롬프트: llm_free와 동일 소스(언어 불문 전량 추출 — 2026-07-13 수정).
 # judge 프롬프트: 후보 교정문(ocr_poc2 4/4)에 "언어 불문 전량 보존"을 명시(2026-07-13
@@ -451,7 +456,7 @@ def _pace(name: str) -> None:
 
 
 def _env() -> dict[str, str]:
-    env = llm_free._load_env_file(_ROOT / ".env.local")
+    env = llm_free._load_env_file(_env_file())
     # os.environ 폴백(파일 우선 — llm_free._config와 동일 원칙)
     merged = dict(env)
     for k, v in os.environ.items():
@@ -712,7 +717,9 @@ def _ask_paid_consent() -> bool:
                        _PAID_CONSENT_TIMEOUT).strip().lower()
     if ans == "always":
         try:  # append-only — 기존 내용 보존(.env.local, gitignore)
-            with (_ROOT / ".env.local").open("a", encoding="utf-8") as f:
+            env_path = _env_file()
+            env_path.parent.mkdir(parents=True, exist_ok=True)
+            with env_path.open("a", encoding="utf-8") as f:
                 f.write("\n# OCR 유료 폴백(사용자 always 응답, round-24)\nOCR_PAID_FALLBACK=claude\n")
         except OSError:
             pass

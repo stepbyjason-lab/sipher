@@ -1,8 +1,10 @@
 ﻿# sipher setup — LITE/FULL 프로필 venv + 의존성 설치 (PowerShell)
-# 사용법: scripts/setup.ps1 [-Profile lite|full] [-Browsers]
+# 사용법: scripts/setup.ps1 [-Profile lite|full] [-Browsers] [-VenvDir PATH]
 #   -Profile lite(기본): 공개 콘텐츠 + 무료 API OCR. 개인 로그인 세션 불필요.
 #   -Profile full      : lite + threads/facebook/instagram/x(브라우저 로그인·쿠키 필요) + 로컬 전사 도구 권장.
 #   -Browsers          : playwright chromium 브라우저 바이너리까지 설치.
+#   -VenvDir PATH      : venv 위치 지정(미지정 시 SIPHER_HOME 환경변수가 있으면 $SIPHER_HOME\.venv, 없으면 .venv).
+#                        플러그인 사용자는 판이 올라가도 유지되도록 -VenvDir "$HOME\.sipher\.venv" 권장.
 #
 # 설계 원칙(정직 degrade): 시스템 도구(ffmpeg/로컬 전사 도구/브라우저)가
 # 없어도 setup은 막지 않는다 — 안내만 하고 종료 시 체크리스트를 출력한다.
@@ -10,7 +12,8 @@
 param(
     [ValidateSet("lite", "full")]
     [string]$Profile = "lite",
-    [switch]$Browsers
+    [switch]$Browsers,
+    [string]$VenvDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,7 +46,14 @@ $pyVersion = & $PythonBin --version 2>&1
 Write-Host "[sipher setup] profile=$Profile python=$pyVersion"
 
 # venv 생성(이미 있으면 재사용 — 파괴 금지)
-$VenvDir = ".venv"
+# 우선순위: -VenvDir > $env:SIPHER_HOME\.venv > .venv (일반 git clone 호환 유지)
+if (-not $VenvDir) {
+    if ($env:SIPHER_HOME -and $env:SIPHER_HOME.Trim()) {
+        $VenvDir = Join-Path $env:SIPHER_HOME.Trim() ".venv"
+    } else {
+        $VenvDir = ".venv"
+    }
+}
 if (Test-Path $VenvDir) {
     Write-Host "[sipher setup] 기존 venv 재사용: $VenvDir"
 } else {
@@ -123,13 +133,14 @@ Write-Host "====================================================================
 Write-Host " sipher setup 완료 (profile=$Profile)"
 Write-Host "======================================================================"
 Write-Host "필요한 것 체크리스트 (README.ko.md / .env.example 상세):"
-Write-Host "  [ ] GEMINI_API_KEY  - 무료 비전 OCR(core/llm_free.py). .env.local에 설정."
+Write-Host "  [ ] venv 경로       - $VenvDir (플러그인 사용자는 업데이트 유지를 위해 -VenvDir `"`$HOME\.sipher\.venv`" 권장)"
+Write-Host "  [ ] GEMINI_API_KEY  - 무료 비전 OCR(core/llm_free.py). SIPHER_HOME\.env.local(기본 ~/.sipher/.env.local)에 설정(기존 저장소 루트 .env.local 호환)."
 Write-Host "  [ ] ffmpeg          - youtube/instagram 포맷 병합·자막 변환·오디오 추출 권장(시스템 패키지)."
 if ($Profile -eq "full") {
     Write-Host "  [ ] 로컬 전사 도구  - core/transcribe.py (미설치 시 GROQ_API_KEY 무료 폴백 사용 가능)."
     Write-Host "  [ ] 로그인 설정     - threads(deep 크롤)/facebook/x(로그인 쿠키) 및 instagram(기본 aside CLI 로그인, 미설치·미로그인 시 --collector instaloader 명시)."
 }
-Write-Host "  [ ] Google Chrome   - 일반 웹 JS 렌더와 threads/facebook에 필요. Chrome이 없으면 playwright chromium으로도 됨(-Browsers로 설치)."
+Write-Host "  [ ] Google Chrome   - 일반 웹 JS 렌더에 필요. threads/facebook은 Chrome이 없으면 playwright chromium으로도 됨(-Browsers로 설치)."
 Write-Host ""
 Write-Host "없는 도구는 기능이 막히지 않고 정직 라벨로 degrade됩니다(예:"
 Write-Host 'conversion_label="skipped_no_tool"). 자세한 내용은 README.ko.md 참조.'

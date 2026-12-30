@@ -4,11 +4,12 @@ import sys
 import os
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List
 from playwright.async_api import async_playwright
 from parsel import Selector
 
-from .fast_scrape import COOKIE_FILE, load_cookies  # THREADS_COOKIES_FILE 또는 기존 위치
+from .fast_scrape import COOKIE_FILE, load_cookies  # THREADS_COOKIES_FILE, SIPHER_HOME/.sipher-auth/ 또는 기존 위치
 from .media_utils import extract_media, extract_text_blocks, text_from_blocks, download_media, iter_thread_posts
 
 
@@ -139,6 +140,14 @@ async def _launch_browser(pw, *, headless: bool = True):
         return await pw.chromium.launch(headless=headless)
 
 
+def _save_cookies(cookies: List[Dict], cookie_file: str | Path) -> None:
+    """쿠키 파일의 부모 폴더가 없으면(상대 파일명 단독 포함) 안전하게 만든 뒤 JSON으로 저장한다."""
+    target = Path(cookie_file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8") as f:
+        json.dump(cookies, f, indent=2)
+
+
 async def do_login(pw):
     """Opens a visible browser for manual login. Saves cookies afterwards."""
     print("\n  === LOGIN MODE ===", file=sys.stderr)
@@ -177,9 +186,7 @@ async def do_login(pw):
         print("\n  Timeout waiting for login. Saving whatever cookies exist...", file=sys.stderr)
 
     # Save all cookies (for both .threads.com and .instagram.com)
-    os.makedirs(os.path.dirname(COOKIE_FILE), exist_ok=True)
-    with open(COOKIE_FILE, "w") as f:
-        json.dump(cookies, f, indent=2)
+    _save_cookies(cookies, COOKIE_FILE)
 
     auth_cookies = [c["name"] for c in cookies if c["name"] in ("sessionid", "ds_user_id", "ig_did", "mid")]
     print(f"\n  Cookies saved to: {COOKIE_FILE}", file=sys.stderr)

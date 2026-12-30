@@ -16,11 +16,13 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
+from core import paths as _paths
 from adapters.tiktok import aside as _shared
 from . import _MAX_MEDIA_BYTES, _ext_from_url, _media_label
 
 _log = logging.getLogger(__name__)
-_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = _DEFAULT_ROOT
 
 # Aside 과부하·대량 수집 방지 기본 제한 (호출자 무관하게 어댑터 자체에서 강제, 한 곳에서 조정)
 # lock_wait_timeout_seconds(130s) >= min_interval_seconds(15s) + _shared.TIMEOUT(100s) + 여유(15s)
@@ -100,7 +102,9 @@ class InstagramAsideError(RuntimeError):
 
 
 def _guard_dir() -> Path:
-    return _ROOT / ".sipher-auth"
+    if _ROOT != _DEFAULT_ROOT:
+        return _ROOT / ".sipher-auth"
+    return _paths.auth_dir()
 
 
 def _valid_timestamp(value) -> float | None:

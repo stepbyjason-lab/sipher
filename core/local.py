@@ -16,8 +16,9 @@ sipher 정규화 스키마 8키를 채워 반환하되, `platform="local"`로 �
   **자동 적용**(호출자인 `core.fetch()`가 로컬 흐름일 때 `transcribe`를
   강제 True로 승격 — 이 모듈 자체는 전사를 실행하지 않고 media_paths만 채운다,
   실제 전사는 `core.normalize.enrich_transcribe`가 기존 인리치 단계에서 수행).
-- 이미지(`core.normalize._IMAGE_EXTS`) → `media_paths=[path]`. OCR은 opt-in
-  유지(`--ocr`) — 이 모듈은 자동으로 OCR을 걸지 않는다.
+- 이미지(`core.normalize._IMAGE_EXTS`) → `media_paths=[path]`. 이 모듈은
+  자동으로 OCR을 걸지 않으며, 호출자인 `core.fetch()`가 기본 `smart=True`
+  (`--smart`)일 때 OCR을 자동 시도한다(`--no-smart` 또는 `--no-ocr`로 끔).
 - 텍스트(`.txt`/`.md`) → `body_text=파일 내용`(UTF-8, `errors="replace"`).
 - 문서(`core.markitdown_local.DOCUMENT_EXTS` — `.pdf`/`.docx`/`.pptx`/`.xls`/
   `.xlsx`/`.csv`/`.ipynb`/`.msg`/`.zip`) → MarkItDown(round-10 §③)으로 변환해

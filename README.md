@@ -5,7 +5,7 @@
 **From social posts and web articles to documents, images, and audio/video — siphon every source and format into one clean Markdown (`.md`) or JSON output.**<br>
 **SNS 글부터 웹 페이지, 문서·이미지·음성·영상까지 — 흩어진 소스와 형식을 하나로 빨아들여, 정해진 Markdown(`.md`)과 JSON으로 내놓습니다.**
 
-> **Current public release: v0.1.12**
+> **Current public release: v0.1.13**
 
 Sipher is both a **multi-platform social & web reader** and a **unified converter that turns local documents, images (OCR), and audio/video into the same Markdown (`.md`)**. Whether you pass a URL or a local file, one command produces one consistent normalized structure with honest status labels. ([한국어 문서 전체 보기 →](README.ko.md))
 
@@ -35,10 +35,10 @@ python -m core fetch ./meeting.m4a --out meeting.md
   readable Markdown (.md, default) or structured JSON (--json)
 ```
 
-> **What changed in v0.1.12**
-> - Generic web: menus and footers are left out of the body, a false challenge-page detection is fixed, and a failed fetch saves nothing and exits with code 1.
-> - Facebook: a new opt-in path, `--collector aside`, reads a single post through your Aside browser. The default collector is unchanged.
-> - Markdown output: now includes author follow-ups and quoted posts, and its footer names steps that failed or were skipped.
+> **What changed in v0.1.13**
+> - Shared 3-vendor plugin (Claude Code · Codex · Antigravity, zero hooks) with `SIPHER_HOME` (default `~/.sipher`) for shared config, locks, login files, Threads default cookie path, shared `.venv`, and clone-to-plugin migration docs.
+> - Facebook single-visit collection with full comments/replies, shared concurrency lock, chunked `aside mcp` reel comment reading, and partial-chunk count reconciliation; Instagram HTTP 200 HTML warning detection; Markdown comment count & generic web shell-label fixes.
+> - Full version history: [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -63,12 +63,12 @@ Give Sipher any URL and it classifies the host in code and delegates to the matc
 |---|---|
 | **Threads** | Post body plus root-author follow-ups and full rich-text cards by default. Root-author follow-ups are returned in the author's posting-time order when source timestamps are available. Continuation resolution reports stderr progress and returns an honest `partial` result after its 45-second budget; it follows up to 8 pages per fetch. Use `--all-comments` for visible replies (this skips the search for further follow-ups), `--auto` for conditional deep crawl, or `--deep` to crawl the reply tree (up to 100 pages by default; change it with `--max-pages`). |
 | **YouTube** | Description, chapters, metadata, video, subtitle files, `--from-start` (live from the beginning). Korean or English subtitles are also returned as text when the video has them (change the languages with `--sub-langs`; `--no-transcribe` turns this off). The top comment is included when `youtube-comment-downloader` is installed, and choosing from every format needs Deno and `ffmpeg` ([Install separately](#install-separately)). Live-chat replay has its own command: `python -m adapters.youtube.cli fetch <URL> --with-chat --media-dir DIR`. |
-| **Facebook** | Body, **full-size photos** (opens the photo page of each picture shown in the post), video, and the **first comment** (`meta.comments_label` tells how that went). For pictures folded behind `+N`, add `--deep`: it also opens the photo-set page, which can bring in album photos from outside the post. Accepts posts (`/posts/`, `permalink.php`), group posts (`/groups/<group>/permalink/<number>`), photos, videos (`/videos/`, `/watch`), reels (`/reel/<number>`) and share links (`/share/…`). `meta.post_kind` (`reel`, `video` or `post`, decided from the URL) and `meta.post_video_count` (videos inside the post itself; `null` when unknown) tell a photo post from a video post — `meta.video_count` still counts every video the page loaded, including recommended ones. Reels download as the video track (the highest quality among the tracks the page loaded) plus its audio track, as separate files, and their comments are not collected. **Opt-in path (`--collector aside`)**: only when you pass it, reads one post, reel, video or photo URL through an Aside browser logged in to Facebook, without a cookie file (no profiles or timelines). It gets original-size photos (including those behind `+N`), video and the first comment; a reel's first comment is not collected. It runs one at a time, at least 60 seconds apart and at most 10 posts per hour, stays 20–40 seconds on each post (6–12 seconds per photo), and stops at once on a login, warning or block screen. Requires the `aside` CLI ([Install separately](#install-separately)). |
-| **Instagram** | Caption, first comment, original photos/reels, metadata. **Default path (`--collector aside`)**: read-only collection via your logged-in Aside browser with cookie-free 1x original media download (DASH video+audio merged losslessly via `ffmpeg`, no re-encoding). Accepts one `https://` post (`/p/`) or reel (`/reel/`, `/reels/`) URL at a time; the adapter enforces a 1-at-a-time lock, at least 15 seconds between posts, and at most 10 posts per hour (reporting next retry time on limit without queuing or cookie fallback) and stops immediately on any warning, login wall, or block. Requires the `aside` CLI (`PATH` or `SIPHER_ASIDE_EXE`) and an Instagram login in Aside ([Install separately](#install-separately)). **Explicit cookie path (`--collector instaloader`)**: when `aside` is not installed or not logged in, pass `--collector instaloader` explicitly (opt-in only, no automatic fallback). **Account risk warning**: Instagram may treat cookie/session requests as automated activity and trigger account warnings, login blocks, or locks (the maintainer has experienced account warnings/locks on this path; see [Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst) on 429 temporary bans and checkpoint challenges). If an account warning (`feedback_required`, spam, 429, checkpoint, forced login) occurs, sipher writes `.sipher-auth/instagram-account-warning.lock` and blocks session requests until you delete that file. |
-| **TikTok** | Caption, stats, metadata and the video; for photo posts, every photo plus the sound. Accepts post URLs and share short links (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…`). Comments are not collected. `--collector aside` is an opt-in, read-only collection of the caption and the comments visible on the page (up to 20) through your Aside browser (no media download; takes a full post URL, not a short link): it needs the `aside` CLI on `PATH` (or `SIPHER_ASIDE_EXE`) and a browser already logged in to TikTok ([Install separately](#install-separately)). Keep it to **2 requests per account per day** (KST) — sipher keeps no counter, so track it yourself. It stops on login, captcha or account-warning screens. |
+| **Facebook** | Body, **full-size photos** (opens the photo page of each picture shown in the post), video, and **comments/replies on regular posts and the reel comment panel** (with default `--smart` ON and no `--limit`, switches sort to `All comments`, clicks `View more comments`, and expands collapsed replies until nothing new appears; pass `--limit N` to cap count — on reels, `--limit` counts top-level comments only and skips replies, including replies already visible on screen; `meta.comments_label` and `meta.comment_collection_mode` report what happened). For pictures folded behind `+N`, add `--deep`: it also opens the photo-set page, which can bring in album photos from outside the post. Accepts posts (`/posts/`, `permalink.php`), group posts (`/groups/<group>/permalink/<number>`), photos, videos (`/videos/`, `/watch`), reels (`/reel/<number>`) and share links (`/share/…`). Enriches images, video, and comments in a single page visit, stops immediately on login, captcha, account-warning, or restriction screens, and shares a concurrency lock (`facebook-aside.lock`) with `--collector aside` so runs execute one at a time. `meta.post_kind` (`reel`, `video` or `post`, decided from the final redirected URL when it is a reel/video, otherwise from the input URL) and `meta.post_video_count` (videos inside the post itself; `null` when unknown) tell a photo post from a video post — `meta.video_count` still counts every video the page loaded, including recommended ones. Reels download as the video track (the highest quality among the tracks the page loaded) plus its audio track, as separate files. **Opt-in path (`--collector aside`)**: only when you pass it, reads one post, reel, video or photo URL through an Aside browser logged in to Facebook, without a cookie file (no profiles or timelines). It gets original-size photos (including those behind `+N`) and video. For regular posts, videos, and photos it reads the first comment already present in the initial page data; for reels (`/reel/<number>`, `/reels/<number>`), it opens the delayed comment panel in a single persistent `aside mcp` tab (waiting up to 15s for render signals), switches sort, clicks `View more comments` (15s wait per click, spinner grace, 1 retry if the button remains), and expands replies when no `--limit` is set using 16 KiB chunked transfer (with a finite `--limit`, it counts top-level comments only, skips replies including those already visible on screen, and does not expand collapsed reply threads; `meta.comment_collection_mode: "reel_panel"`; `meta.comments_label`: `collected` when complete, `partial` when more buttons, collapsed replies, panel shortfall, `stopped_no_growth`, chunk interruption, or `--limit` applies, `none` when empty is confirmed, and `fetch_failed` when the panel never becomes ready or fails). On a partial chunk failure it still preserves the comments received so far as `partial`, recomputes `top_level_count` and `expanded_reply_count` from the received list, and sets DOM-only `collapsed_reply_threads` to `null`. It runs one at a time, at least 60 seconds apart and at most 10 posts per hour, stays 20–40 seconds on each post (comment reading time is included, never double-added; 6–12 seconds per photo), and stops at once on a login, warning or block screen. Requires the `aside` CLI ([Install separately](#install-separately)). |
+| **Instagram** | Caption, first comment, original photos/reels, metadata. **Default path (`--collector aside`)**: read-only collection via your logged-in Aside browser with cookie-free 1x original media download (DASH video+audio merged losslessly via `ffmpeg`, no re-encoding). Accepts one `https://` post (`/p/`) or reel (`/reel/`, `/reels/`) URL at a time; the adapter enforces a 1-at-a-time lock, at least 15 seconds between posts, and at most 10 posts per hour (reporting next retry time on limit without queuing or cookie fallback) and stops immediately on any warning, login wall, or block. Requires the `aside` CLI (`SIPHER_ASIDE_EXE` env var when set, else `PATH` or `~/.aside/cli/aside.exe`) and an Instagram login in Aside ([Install separately](#install-separately)). **Explicit cookie path (`--collector instaloader`)**: when `aside` is not installed or not logged in, pass `--collector instaloader` explicitly (opt-in only, no automatic fallback). **Account risk warning**: Instagram may treat cookie/session requests as automated activity, which can lead to account warnings, login blocks, or locks (see [Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst) on 429 temporary bans and checkpoint challenges). If an account warning (`feedback_required`, spam, 429, checkpoint, forced login) occurs, sipher writes `.sipher-auth/instagram-account-warning.lock` and blocks session requests until you delete that file. |
+| **TikTok** | Caption, stats, metadata and the video; for photo posts, every photo plus the sound. Accepts post URLs and share short links (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/…`). Comments are not collected. `--collector aside` is an opt-in, read-only collection of the caption and the comments visible on the page (up to 20) through your Aside browser (no media download; takes a full post URL, not a short link): it needs the `aside` CLI (`SIPHER_ASIDE_EXE` env var when set, else `PATH` or `~/.aside/cli/aside.exe`) and a browser already logged in to TikTok ([Install separately](#install-separately)). It stops on login, captcha or account-warning screens. |
 | **X** | Post body, the author's own follow-up posts (`author_thread[]`), quoted posts (`quoted[]` — a quoted article comes with its title, cover and images), the author's replies and other users' replies (`comments[]`, each tagged `kind`), and original-resolution photos and video. Posting times come as `created_at_utc` (ISO 8601 UTC, `null` when unknown), and every `media_files[]` entry carries an `origin` (`self`, `quoted:<id>`, `comment:<id>`) so quoted or reply images are not read as the post's own. **X login cookies required** (`X_COOKIES_FILE`, see "Login files" below) — without them you get an explicit `AuthRequired` error, never an empty success. `--max-replies N` (default 100) caps other users' replies only. |
-| **Naver Blog** | Body and metadata of one post, plus images at the largest size Naver serves (up to 966 px wide for in-body photos, originals for attachments and banners). Comments are not collected. For a whole blog, use `python -m adapters.naver_blog.cli scrape <blog ID>`. (Pure standard library — zero dependencies.) |
-| **Any web article** | Generic fallback for any `http(s)` URL outside the 7 platforms. Two-tier: fast static fetch → JS rendering when the page is an SSR shell (needs Google Chrome or Playwright Chromium; [Install separately](#install-separately)). Built-in SSRF defense. Menus and footers marked up with `nav`/`header`/`footer`/`aside` are left out of the body (`nav` everywhere, the other three outside `main`/`article`). A failed or blocked fetch (challenge page, error status) saves nothing and exits with code 1. |
+| **Naver Blog** | Body and metadata of one post, plus images at the largest size Naver serves (up to 966 px wide for in-body photos, originals for attachments and banners). Comments are not collected. For a whole blog, use `python -m adapters.naver_blog.cli scrape <blog ID>`. (Standard library only — no third-party deps; uses `core.media_io` for downloads.) |
+| **Any web article** | Generic fallback for any `http(s)` URL outside the 7 platforms. Two-tier: fast static fetch → JS rendering when the page is an SSR shell (needs Google Chrome; [Install separately](#install-separately)). Follows next-page links within the same site for up to 3 pages (`--max-pages` 1–10; populates `pages[]` and `items[]`). Built-in SSRF defense. Menus and footers marked up with `nav`/`header`/`footer`/`aside` are left out of the body (`nav` everywhere, the other three outside `main`/`article`). A failed or blocked fetch (challenge page, error status) saves nothing and exits with code 1. |
 
 ### Social collection details
 
@@ -195,9 +195,9 @@ One normalized schema, whether the input is a social post, a web article, or a l
 }
 ```
 
-Some platforms add keys to this shape: Threads and X return `author_thread[]` (the author's own follow-up posts), and X also returns `quoted[]` (quoted posts). Comment like counts are in `votes` for YouTube and in `likes_count` for the default Instagram path. X's `meta.media_files` describes downloaded files, including their measured `width`/`height` when available. Local files (`platform: "local"`) include `meta.file_type`, `meta.size_bytes`, and (for documents) `meta.conversion` and `meta.conversion_label`.
+Some platforms add keys to this shape: Threads and X return `author_thread[]` (the author's own follow-up posts), and X also returns `quoted[]` (quoted posts). Generic web pages add `pages[]` (body text per page) and `items[]` (entries found in lists). Comment like counts are in `votes` for YouTube and in `likes_count` for the default Instagram path. X's `meta.media_files` describes downloaded files, including their measured `width`/`height` when available. Local files (`platform: "local"`) include `meta.file_type`, `meta.size_bytes`, and (for documents) `meta.conversion` and `meta.conversion_label`.
 
-Human-readable **Markdown** (stdout) is the default; add `--json` for the machine shape, or `--out FILE` to write to disk (when writing Markdown with `--out`, media paths are written relative to the output file). Markdown carries the body (including converted documents), author follow-ups (`author_thread[]`), quoted posts (`quoted[]`), comments, media paths, OCR text and transcript; its footer names steps that failed or were skipped. Use `--json` for the full structure, including every `meta` label.
+Human-readable **Markdown** (stdout) is the default; add `--json` for the machine shape, or `--out FILE` to write to disk (when writing Markdown with `--out`, media paths are written relative to the output file). Markdown carries the body (including converted documents and later web pages), author follow-ups (`author_thread[]`), quoted posts (`quoted[]`), list entries (`items[]`), comments, media paths, OCR text and transcript; its footer names steps that failed or were skipped. Use `--json` for the full structure, including every `meta` label.
 
 ---
 
@@ -209,12 +209,12 @@ This is what "wraps battle-tested tools" actually means. Here is what runs under
 |---|---|---|
 | **Threads** | fork of [vdite/threads-scraper](https://github.com/vdite/threads-scraper) (MIT) | 3 modifications in [our fork](https://github.com/stepbyjason-lab/threads-scraper): media extraction & download, target-thread scoping (drops recommended-feed noise), fast/deep tiered dispatcher. Sipher adds rich-text preservation, root-author continuation progress, and honest partial results; full discussion crawling is opt-in. |
 | **YouTube** | [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) | Thin wrapper — only the `--from-start` / live-chat-replay wiring and normalization are ours |
-| **Facebook** | **Written by the author** | Full-size photo recovery, `--deep` photo-set expansion, reel video and audio, first-comment collection, opt-in `--collector aside` path |
+| **Facebook** | **Written by the author** | Full-size photo recovery, `--deep` photo-set expansion, reel video and audio, full post & reel comments/replies (`--limit` optional), single-visit enrichment & shared concurrency lock, opt-in `--collector aside` path (chunked `aside mcp` reel comment reader) |
 | **Instagram** | Aside browser CLI (default, read-only) / [instaloader](https://github.com/instaloader/instaloader) (MIT, opt-in via `--collector instaloader`) | Read-only Aside collection + cookie-free 1x original media download (lossless `ffmpeg` DASH merge) + self-enforced rate/lock limits; explicit `instaloader` cookie path with honest access-label & warning-lock layer |
 | **TikTok** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | Called across a subprocess boundary (no code linkage); opt-in `--collector aside` path is ours |
 | **X** | [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0) | Called across a subprocess boundary, same as TikTok. Splitting the conversation into body / author thread / quoted posts / replies, the reply cap and the cookie-error handling are ours |
-| **Naver Blog** | **Written by the author** | Pure standard library (zero deps) — mobile API + images at the largest size Naver serves |
-| **Generic web** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, vendored) | Tier 1 (WAF grid, SSRF defense) is the engine, with its output encoding, yt-dlp call and challenge-page check (`validators.py`) changed. Tier 2 JS-render and auto-escalation are ours |
+| **Naver Blog** | **Written by the author** | Standard library only (no third-party deps; uses shared `core.media_io` for downloads) — mobile API + images at the largest size Naver serves |
+| **Generic web** | [fivetaku/insane-search](https://github.com/fivetaku/insane-search) engine (MIT, vendored) | Tier 1 (WAF grid, SSRF defense) is the engine, with its output encoding, yt-dlp call and challenge-page check (`validators.py`) changed. Tier 2 JS-render, auto-escalation and multi-page collection are ours |
 | **Local documents** | [microsoft/markitdown](https://github.com/microsoft/markitdown) (MIT, pip) | Lazy-import wrapper, 9-format document routing, and honest `conversion_label` degradation |
 | **Vision OCR & transcription** | **Written by the author** | Free writer→judge OCR ensemble and deadline/timeout controls, local→Groq transcription ladder and quality filters, honest labels, and unified Markdown renderer |
 
@@ -251,30 +251,150 @@ Configure API keys (OCR providers, `GROQ_API_KEY` for transcription, and so on) 
 
 ### Install separately
 
-This table lists only what the setup script does not install. Install just what the features you use need. Run the commands from the sipher folder; you do not have to activate the venv.
+This table lists only what the setup script does not install. Install just what the features you use need; you do not have to activate the venv.
+
+**Which Python to use:** Plugin users use `~/.sipher/.venv` (or `$SIPHER_HOME/.venv` when `SIPHER_HOME` is set), and repository-clone users use `<repo>/.venv`. Commands below show `.venv\Scripts\python.exe` / `.venv/bin/python` — substitute your shared venv path when running from a plugin.
 
 | Name | When you need it | How to install | Without it |
 |---|---|---|---|
-| **`ffmpeg`** (includes `ffprobe`) | High-quality YouTube video, Instagram reels served as separate video and audio, transcribing video or audio over 25 MB through Groq, measuring X media | Windows: `winget install --id Gyan.FFmpeg -e`<br>macOS: `brew install ffmpeg`<br>Debian/Ubuntu: `sudo apt install ffmpeg`<br>Others: [ffmpeg.org](https://ffmpeg.org/download.html) | YouTube gives one lower-quality file, or leaves video and audio as separate files. Those reels get no video file, and those transcriptions are skipped. X uses the declared size |
-| **Google Chrome** | JS rendering of generic web pages, Threads, Facebook | [google.com/chrome](https://www.google.com/chrome/)<br>Playwright Chromium also works instead of Chrome (FULL setup installs it when Chrome is missing).<br>Windows: `.venv\Scripts\python.exe -m playwright install chromium`<br>macOS/Linux: `.venv/bin/python -m playwright install chromium` | Without either browser, generic web pages are read as static pages only, and Threads and Facebook cannot be collected |
+| **`ffmpeg`** (includes `ffprobe`) | High-quality YouTube video, Instagram reels served as separate video and audio, transcribing video, or audio over 25 MB, through Groq, measuring X media | Windows: `winget install --id Gyan.FFmpeg -e`<br>macOS: `brew install ffmpeg`<br>Debian/Ubuntu: `sudo apt install ffmpeg`<br>Others: [ffmpeg.org](https://ffmpeg.org/download.html) | YouTube gives one lower-quality file, or leaves video and audio as separate files. Those reels get no video file, and those transcriptions are skipped. X uses the declared size |
+| **Google Chrome** | JS rendering of generic web pages, Threads, Facebook | [google.com/chrome](https://www.google.com/chrome/)<br>For Threads and Facebook alone, Playwright Chromium also works (FULL setup installs it when Chrome is missing).<br>Windows: `.venv\Scripts\python.exe -m playwright install chromium`<br>macOS/Linux: `.venv/bin/python -m playwright install chromium` | Generic web pages are read as static pages only. Threads and Facebook cannot be collected if Chromium is missing too |
 | **Deno** (JS runtime for YouTube) | Choosing from every YouTube format ([yt-dlp guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) | Windows: `.venv\Scripts\python.exe -m pip install "yt-dlp[default,deno]"`<br>macOS/Linux: `.venv/bin/python -m pip install "yt-dlp[default,deno]"` | Some formats are missing, and some videos may fail to download |
 | **`youtube-comment-downloader`** | The top YouTube comment | Windows: `.venv\Scripts\python.exe -m pip install youtube-comment-downloader`<br>macOS/Linux: `.venv/bin/python -m pip install youtube-comment-downloader` | Only the comment is missing, and `meta.comments_label` is `"fetch_failed"` |
 | **Aside browser and the `aside` CLI** | Default Instagram collection, TikTok and Facebook `--collector aside` | Browser (macOS, Windows): [aside.com/download](https://aside.com/download)<br>CLI: install it from `Settings > Developers` in Aside, or use the command in the [official guide](https://docs.aside.com/help/developers)<br>Then log in to the sites you use it for (Instagram, TikTok, Facebook) in Aside | Instagram ends with an error; you can pass `--collector instaloader` yourself. Default TikTok and Facebook collection still works |
-| **Instagram session file** | Instagram `--collector instaloader` (see Known Limitations below for the account risk). The package comes with FULL | Windows: `.venv\Scripts\python.exe -m instaloader --login <username> --sessionfile .sipher-auth/instagram-session`<br>macOS/Linux: `.venv/bin/python -m instaloader --login <username> --sessionfile .sipher-auth/instagram-session`<br>Then set `INSTAGRAM_SESSION_FILE=.sipher-auth/instagram-session` in `.env.local` | This collector cannot be used |
+| **Instagram session file** | Instagram `--collector instaloader` (see Known Limitations below for the account risk). The package comes with FULL | Windows (PowerShell): `$SipherHome = if ($env:SIPHER_HOME) { $env:SIPHER_HOME } else { "$HOME\.sipher" }; New-Item -ItemType Directory -Force -Path "$SipherHome\.sipher-auth" \| Out-Null; .venv\Scripts\python.exe -m instaloader --login <username> --sessionfile "$SipherHome\.sipher-auth\instagram-session"`<br>macOS/Linux (Bash): `SIPHER_AUTH="${SIPHER_HOME:-$HOME/.sipher}/.sipher-auth"; mkdir -p "$SIPHER_AUTH" && .venv/bin/python -m instaloader --login <username> --sessionfile "$SIPHER_AUTH/instagram-session"`<br>Then add `INSTAGRAM_SESSION_FILE=.sipher-auth/instagram-session` to `~/.sipher/.env.local` (or `$SIPHER_HOME/.env.local` when `SIPHER_HOME` is set). If you keep using an existing repo-root `.env.local` (with `SIPHER_HOME` unset), relative paths resolve from that repo folder instead, so save the session file there or use an absolute path | This collector cannot be used |
 | **`browser_cookie3`** | Facebook `--auth-mode browser` (reads cookies from an installed browser) | Windows: `.venv\Scripts\python.exe -m pip install browser_cookie3`<br>macOS/Linux: `.venv/bin/python -m pip install browser_cookie3` | Only this login mode ends with an error; the other login modes still work |
 | **Local speech-to-text tool** (Windows only) | Transcribing on your own PC instead of sending audio to Groq | sipher does not ship one. Prepare a folder with `.venv\Scripts\python.exe` and `transcribe.py`, and put its path in `WHISPER_TRANSCRIBE_DIR` in `.env.local`. `transcribe.py` must accept `<file> --lang <language or auto> --outdir <folder>` and write `<file name>.txt` (UTF-8) into that folder | Audio goes to Groq when `GROQ_API_KEY` is set; otherwise transcription is skipped |
 
+### AI agent plugin install, update, and verify (Claude Code · Codex · Antigravity)
+
+This single repository works as a shared plugin for all three agents (provides `skills/sipher/SKILL.md` only, with zero automatic hooks).
+
+| Agent | Install | Update | Verify |
+|---|---|---|---|
+| **Claude Code** | `claude plugin marketplace add stepbyjason-lab/sipher`<br>`claude plugin install sipher@sipher` | `claude plugin marketplace update sipher`<br>`claude plugin update sipher@sipher` | `claude plugin list` |
+| **Codex** | `codex plugin marketplace add stepbyjason-lab/sipher`<br>`codex plugin add sipher@sipher` | `codex plugin marketplace upgrade sipher` (Git marketplace)<br>`codex plugin add sipher@sipher` | `codex plugin list --json` |
+| **Antigravity** | `agy plugin install https://github.com/stepbyjason-lab/sipher`<br>(or `git clone https://github.com/stepbyjason-lab/sipher.git ~/.gemini/config/plugins/sipher`) | `git -C ~/.gemini/config/plugins/sipher pull --ff-only` (clone) or re-run `agy plugin install` | `agy plugin list --json` |
+
+- **Shared config and locks across updates (`SIPHER_HOME`, default `~/.sipher`)**: Claude Code and Codex create a new `<version>/` cache directory on every plugin upgrade. Sipher stores `.env.local` and `.sipher-auth/` under `SIPHER_HOME` (default `~/.sipher`) so settings, login files, concurrency locks (`facebook-aside.lock`, `instagram-aside.lock`), and account-warning locks (`instagram-account-warning.lock`) persist across updates and stay shared across all three agents.
+- **Python dependencies on first install and after updates**: create a shared virtualenv outside the plugin cache (`SIPHER_HOME/.venv`, default `~/.sipher/.venv`) once and reuse it across plugin upgrades. Run from `<plugin-root>` (omitting `--venv-dir` / `-VenvDir` uses `$SIPHER_HOME/.venv` if `SIPHER_HOME` is set, else `.venv`):
+  ```bash
+  # macOS / Linux / Git Bash (use full instead of lite for Threads/Facebook/Instagram/X)
+  bash "<plugin-root>/scripts/setup.sh" lite --venv-dir "${SIPHER_HOME:-$HOME/.sipher}/.venv"
+  ```
+  ```powershell
+  # Windows PowerShell (use -Profile full for all platforms)
+  $SipherHome = if ($env:SIPHER_HOME) { $env:SIPHER_HOME } else { "$HOME\.sipher" }
+  powershell -ExecutionPolicy Bypass -File "<plugin-root>\scripts\setup.ps1" -Profile lite -VenvDir "$SipherHome\.venv"
+  ```
+- **When a dependency is missing**: if Python raises `ModuleNotFoundError`, the CLI prints the exact setup command and exits with code 1. Run `setup.sh` / `setup.ps1` above (or `pip install -r requirements-lite.txt` / `requirements-full.txt`) into your shared venv and retry.
+
+### Moving from a legacy clone to a plugin
+
+If you previously ran Sipher from a git clone, copy your existing settings and login files into `SIPHER_HOME` (default `~/.sipher`) **without overwriting any existing files**:
+
+1. `.env.local`
+2. Everything inside `.sipher-auth/` (including nested folders and `instagram-account-warning.lock`)
+3. Legacy `adapters/threads/threads_cookies.json` → `~/.sipher/.sipher-auth/threads_cookies.json`
+
+**Windows (PowerShell)**
+
+```powershell
+$OldDir = "<path-to-old-sipher>"   # e.g. "$HOME\sipher"
+$SipherHome = if ($env:SIPHER_HOME) { $env:SIPHER_HOME } else { "$HOME\.sipher" }
+$TargetAuth = Join-Path $SipherHome ".sipher-auth"
+New-Item -ItemType Directory -Force -Path $TargetAuth | Out-Null
+
+# 1) .env.local
+$envSrc = Join-Path $OldDir ".env.local"
+$envDst = Join-Path $SipherHome ".env.local"
+if ((Test-Path -LiteralPath $envSrc -PathType Leaf) -and -not (Test-Path -LiteralPath $envDst)) {
+    Copy-Item -LiteralPath $envSrc -Destination $envDst
+}
+
+# 2) .sipher-auth/ (all nested files, including instagram-account-warning.lock)
+$oldAuth = Join-Path $OldDir ".sipher-auth"
+if (Test-Path -LiteralPath $oldAuth -PathType Container) {
+    $oldAuthFull = (Resolve-Path -LiteralPath $oldAuth).Path.TrimEnd('\', '/')
+    Get-ChildItem -LiteralPath $oldAuthFull -Recurse -File -Force | ForEach-Object {
+        $rel = $_.FullName.Substring($oldAuthFull.Length).TrimStart('\', '/')
+        $dst = Join-Path $TargetAuth $rel
+        if (-not (Test-Path -LiteralPath $dst)) {
+            $dstDir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dstDir)) {
+                New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            }
+            Copy-Item -LiteralPath $_.FullName -Destination $dst
+        }
+    }
+}
+
+# 3) Legacy adapters/threads/threads_cookies.json -> ~/.sipher/.sipher-auth/threads_cookies.json
+$thSrc = Join-Path $OldDir "adapters\threads\threads_cookies.json"
+$thDst = Join-Path $TargetAuth "threads_cookies.json"
+if ((Test-Path -LiteralPath $thSrc -PathType Leaf) -and -not (Test-Path -LiteralPath $thDst)) {
+    Copy-Item -LiteralPath $thSrc -Destination $thDst
+}
+```
+
+**macOS / Linux (Bash)**
+
+```bash
+OLD_DIR="<path-to-old-sipher>"   # e.g. "$HOME/sipher"
+SIPHER_HOME_DIR="${SIPHER_HOME:-$HOME/.sipher}"
+TARGET_AUTH="$SIPHER_HOME_DIR/.sipher-auth"
+mkdir -p "$TARGET_AUTH"
+
+# 1) .env.local
+if [ -f "$OLD_DIR/.env.local" ] && [ ! -e "$SIPHER_HOME_DIR/.env.local" ]; then
+    cp -p "$OLD_DIR/.env.local" "$SIPHER_HOME_DIR/.env.local"
+fi
+
+# 2) .sipher-auth/ (all nested files, including instagram-account-warning.lock)
+old_auth="${OLD_DIR%/}/.sipher-auth"
+if [ -d "$old_auth" ]; then
+    find "$old_auth" -type f -print0 | while IFS= read -r -d '' src; do
+        rel="${src#"$old_auth/"}"
+        dst="$TARGET_AUTH/$rel"
+        if [ ! -e "$dst" ]; then
+            mkdir -p "$(dirname "$dst")"
+            cp -p "$src" "$dst"
+        fi
+    done
+fi
+
+# 3) Legacy adapters/threads/threads_cookies.json -> ~/.sipher/.sipher-auth/threads_cookies.json
+if [ -f "$OLD_DIR/adapters/threads/threads_cookies.json" ] && [ ! -e "$TARGET_AUTH/threads_cookies.json" ]; then
+    cp -p "$OLD_DIR/adapters/threads/threads_cookies.json" "$TARGET_AUTH/threads_cookies.json"
+fi
+```
+
+**Verify from `<plugin-root>`** (importing `fast_scrape` needs the FULL profile in your shared venv):
+
+```powershell
+# Windows PowerShell
+$SipherHome = if ($env:SIPHER_HOME) { $env:SIPHER_HOME } else { "$HOME\.sipher" }
+& "$SipherHome\.venv\Scripts\python.exe" -c "from core import paths; from adapters.threads import fast_scrape; print('env:', paths.env_file()); print('ig_session:', paths.login_path('INSTAGRAM_SESSION_FILE')); print('threads:', fast_scrape._cookie_file()); print('locks:', [str(p) for p in paths.account_warning_lock_candidates() if p.exists()])"
+```
+
+```bash
+# macOS / Linux (Bash)
+"${SIPHER_HOME:-$HOME/.sipher}/.venv/bin/python" -c "from core import paths; from adapters.threads import fast_scrape; print('env:', paths.env_file()); print('ig_session:', paths.login_path('INSTAGRAM_SESSION_FILE')); print('threads:', fast_scrape._cookie_file()); print('locks:', [str(p) for p in paths.account_warning_lock_candidates() if p.exists()])"
+```
+
+Do not delete your old folder right away: verify that the plugin reads your expected `.env.local`, login files, and warning locks (and check any absolute paths stored in `.env.local`) before removing it.
+
 ### Login files
 
-Platforms that need a login read the path of your cookie or session file from `.env.local` (or an environment variable of the same name). Relative paths resolve from the sipher folder where `.env.local` lives. Keep the files in `.sipher-auth/` inside that folder — git ignores it, so the files are never committed or shipped. A command-line option (such as `--profile-dir`) wins over these keys.
+Platforms that need a login read the path of your cookie or session file from `SIPHER_HOME/.env.local` (default `~/.sipher/.env.local`; when `SIPHER_HOME` is unset and an existing `.env.local` sits in the sipher folder, that file is still read) or an environment variable of the same name. Relative paths resolve from the folder containing the active `.env.local`. Keep the files and shared locks in `SIPHER_HOME/.sipher-auth/` (default `~/.sipher/.sipher-auth/`) — git ignores it, so the files are never committed or shipped. New Instagram account-warning locks are also written there, and when `SIPHER_HOME` is unset both `~/.sipher/.sipher-auth/` and the sipher folder's `.sipher-auth/` are checked before any session request. A command-line option (such as `--profile-dir`) wins over these keys.
 
 | Platform | Key | What goes there |
 |---|---|---|
 | X | `X_COOKIES_FILE` | Netscape-format cookie file exported from a browser logged in to x.com |
-| Threads | `THREADS_COOKIES_FILE` | Cookie file for a logged-in session: the JSON written by `python -m adapters.threads.threads_scraper_v2 --login`, a cookie export from a browser extension (JSON), or a Netscape cookies.txt — sipher tells them apart by content. If unset, the older location `adapters/threads/threads_cookies.json` is still used |
+| Threads | `THREADS_COOKIES_FILE` | Cookie file for a logged-in session: the JSON written by `python -m adapters.threads.threads_scraper_v2 --login`, a cookie export from a browser extension (JSON), or a Netscape cookies.txt — sipher tells them apart by content. When both `THREADS_COOKIES_FILE` and `SIPHER_HOME` are unset, an existing `adapters/threads/threads_cookies.json` is still used; otherwise it defaults to `~/.sipher/.sipher-auth/threads_cookies.json` (or `$SIPHER_HOME/.sipher-auth/threads_cookies.json` when `SIPHER_HOME` is set), creating parent folders on `--login` |
 | Facebook | `FACEBOOK_PROFILE_DIR` | Browser profile folder for the persistent login |
 | Facebook | `FACEBOOK_COOKIES_FILE` | Netscape cookie file for the `cookies_txt` login. Without `--auth-mode`, sipher picks the mode automatically — the order is in `resolve_auth_mode()` in `adapters/facebook/auth.py` |
-| Instagram (default) | `SIPHER_ASIDE_EXE` | Optional path to the `aside` CLI binary (defaults to `aside` on `PATH`). Requires Aside installed and logged in to Instagram |
+| Instagram (default) | `SIPHER_ASIDE_EXE` | Optional **environment variable only** (not read from `.env.local`) for an absolute path to the `aside` CLI binary; when unset or empty, checks `aside` on `PATH` and then `~/.aside/cli/aside.exe`. Requires Aside installed and logged in to Instagram |
 | Instagram (opt-in) | `INSTAGRAM_SESSION_FILE` | Only needed when using `--collector instaloader` (default Instagram path uses `aside`). instaloader session file (`instaloader --login <user>` writes one) |
 
 ```bash
@@ -282,11 +402,11 @@ Platforms that need a login read the path of your cookie or session file from `.
 X_COOKIES_FILE=.sipher-auth/x_cookies.txt
 THREADS_COOKIES_FILE=.sipher-auth/threads_cookies.json
 FACEBOOK_PROFILE_DIR=.sipher-auth/facebook-profile
-# Optional: custom Aside CLI path for Instagram (default), TikTok and Facebook (--collector aside)
-# SIPHER_ASIDE_EXE=
 # Only needed when explicitly passing --collector instaloader:
 # INSTAGRAM_SESSION_FILE=.sipher-auth/instagram-session
 ```
+
+`SIPHER_ASIDE_EXE` (for Instagram default, TikTok and Facebook `--collector aside`) is read from the process environment only, not from `.env.local`.
 
 X only serves a conversation to a logged-in session, so the X adapter needs its cookies:
 
@@ -312,9 +432,9 @@ The pipeline is **language-agnostic** and adapts to you automatically:
 ## Known Limitations
 
 - **Instagram default `aside` CLI dependency**: The default Instagram collector requires the `aside` CLI to be installed and logged in to Instagram. In environments where `aside` is not installed or not logged in, pass `--collector instaloader` explicitly (with `INSTAGRAM_SESSION_FILE`; there is no automatic fallback).
-- **Instagram `--collector instaloader` account lock/warning risk**: Using cookie/session authentication with `--collector instaloader` can be flagged by Instagram as automated activity, leading to account warnings, login blocks, or account locks — the maintainer has actually experienced account warnings/locks on this path. Upstream notes that *"restarting or reinstantiating Instaloader often within short time is prone to cause a 429"* (resulting in a *"temporary ban"*) and that Instagram may issue a *checkpoint challenge* when *"Instagram suspects authentication activity on your account"* ([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst), MIT).
-- **Facebook URLs and size limits**: Reels are saved as two files, video and audio, and their comments are not collected. `fb.watch` and `fb.com` URLs are not accepted; use the `facebook.com` URL or the link copied from the post's Share menu (`/share/…`). Videos on `/videos/` and `/watch` that are served as separate video and audio segments (DASH) are not downloaded. Body text is limited to the first 5,000 characters and photos to 80 per post.
-- **TikTok `403 Forbidden`**: The default `gallery-dl` path retries automatically on 403. If TikTok keeps refusing, the fetch ends with a `blocked` error; run it again later. `--collector aside` is available as an opt-in read-only alternative (no media download, self-tracked limit of 2 requests per account per day KST).
+- **Instagram `--collector instaloader` account lock/warning risk**: Using cookie/session authentication with `--collector instaloader` can be flagged by Instagram as automated activity, which can lead to account warnings, login blocks, or account locks. Upstream notes that *"restarting or reinstantiating Instaloader often within short time is prone to cause a 429"* (resulting in a *"temporary ban"*) and that Instagram may issue a *checkpoint challenge* when *"Instagram suspects authentication activity on your account"* ([Instaloader Troubleshooting](https://github.com/instaloader/instaloader/blob/master/docs/troubleshooting.rst), MIT).
+- **Facebook URLs and size limits**: On the default path, reels are saved as two files, video and audio. Comments and replies are collected on both the default path (`--smart` ON) and the `--collector aside` reel path; `meta.comments_label` may still be `partial` when Facebook stops growing (`stopped_no_growth`), hits `--limit`, or encounters a partial chunk failure, or `fetch_failed` if the panel never becomes ready. `fb.watch` and `fb.com` URLs are not accepted; use the `facebook.com` URL or the link copied from the post's Share menu (`/share/…`). Videos on `/videos/` and `/watch` that are served as separate video and audio segments (DASH) are not downloaded. Body text is limited to the first 5,000 characters and photos to 80 per post.
+- **TikTok `403 Forbidden`**: The default `gallery-dl` path retries automatically on 403. If TikTok keeps refusing, the fetch ends with a `blocked` error; run it again later. `--collector aside` is available as an opt-in read-only alternative (no media download; stops on login, captcha or account-warning screens).
 - **YouTube comments**: If `youtube-comment-downloader` is missing ([Install separately](#install-separately)) or the lookup is refused, `meta.comments_label` is `"fetch_failed"`. The video, description and everything else are still returned.
 - **Generic web `완전수집` (complete) label**: A login or consent screen longer than 200 characters that comes back shorter than the page's own text can be reported in the footer as `완전성: 완전수집`, and so can a page whose menus alone exceed 200 characters when its script fails silently. If the body is not what you expected, open the URL in a browser to check.
 - **Local file input scope**: Files outside the 26 supported extensions (9 document, 2 text, 6 image, 5 audio, 4 video — including `.epub`) and directory inputs are not supported. Pictures inside documents and scanned image-only PDFs are not automatically OCR'd — convert them to images first.
@@ -326,6 +446,7 @@ The pipeline is **language-agnostic** and adapts to you automatically:
 
 | Doc | Contents |
 |---|---|
+| [CHANGELOG.md](CHANGELOG.md) | Release history (user-facing changes per version) |
 | [README.ko.md](README.ko.md) | Korean usage and setup guide |
 | [adapters/README.md](adapters/README.md) | Adapter list & licensing |
 

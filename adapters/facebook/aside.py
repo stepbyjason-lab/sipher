@@ -14,7 +14,7 @@ import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from adapters.instagram import _ext_from_url, aside as _shared
-from . import normalize
+from . import aside_mcp, normalize
 
 _log = logging.getLogger(__name__)
 
@@ -57,7 +57,9 @@ class FacebookAsideError(RuntimeError):
         self.status_code = status_code
         self.retry_at = retry_at
         self.wait_seconds = wait_seconds
-        if kind in _shared._STOP:
+        if kind == "auth_required":
+            message = f"로그인이 필요합니다(로그인 창 감지). {_STOP_MESSAGE}"
+        elif kind in _shared._STOP:
             message = _STOP_MESSAGE
         elif kind == "download_rejected":
             message = f"CDN 내려받기가 거절되었습니다(HTTP {status_code}). 즉시 중단합니다."
@@ -117,6 +119,21 @@ def _run(target: dict) -> dict:
     return payload
 
 
+def _run_mcp(target: dict, *, stage_log: list[dict] | None = None) -> dict:
+    payload = aside_mcp.fetch_reel(target, stage_log=stage_log)
+    if payload.get("status") != "ok":
+        raise _shared.InstagramAsideError(
+            payload.get("status") or "execution_failed",
+            cleanup_failed=bool(payload.get("cleanup_failed")),
+        )
+    stays = payload.get("dwell_ms")
+    if isinstance(stays, list) and stays:
+        _say("글에 머문 시간(초): " + ", ".join(f"{ms / 1000:.1f}" for ms in stays))
+    if payload.get("cleanup_failed"):
+        _log.warning("facebook aside: 새 탭 정리를 확인하지 못했습니다. 사용자가 탭을 확인해야 합니다.")
+    return payload
+
+
 def _say(message: str) -> None:
     print(f"Facebook aside: {message}", file=sys.stderr, flush=True)
 
@@ -145,10 +162,59 @@ def _validate(data: dict) -> dict:
                 raise ValueError
             items.append({"url": None, **checked, "id": item["id"], "page_url": _photo_page(item.get("page_url"))})
         first = data["first_comment"]
-        if data["comments_state"] not in {"visible", "empty", "unavailable", "not_requested"}:
+        if data["comments_state"] not in {"visible", "partial", "empty", "unavailable", "not_requested"}:
             raise ValueError
-        if (first is not None) != (data["comments_state"] == "visible"):
-            raise ValueError
+        has_reel_comments = data.get("reel_comments") is not None
+        if has_reel_comments:
+            raw_list = data["reel_comments"]
+            raw_meta = data.get("comments_meta")
+            if not isinstance(raw_list, list) or not isinstance(raw_meta, dict):
+                raise ValueError
+            if bool(raw_list) != (data["comments_state"] in {"visible", "partial"}):
+                raise ValueError
+            reel_comments = []
+            for entry_c in raw_list:
+                if not isinstance(entry_c, dict) or not isinstance(entry_c.get("text"), str) or not entry_c["text"]:
+                    raise ValueError
+                if not isinstance(entry_c.get("is_reply"), bool):
+                    raise ValueError
+                badges = entry_c.get("badges") or []
+                if not isinstance(badges, list) or any(not isinstance(b, str) for b in badges):
+                    raise ValueError
+                reel_comments.append({
+                    "id": _shared._opt_str(entry_c.get("id")),
+                    "author": _shared._opt_str(entry_c.get("author")),
+                    "text": entry_c["text"],
+                    "likes": _shared._opt_count(entry_c.get("likes")),
+                    "reply_count": _shared._opt_count(entry_c.get("reply_count")) or 0,
+                    "is_reply": entry_c["is_reply"],
+                    "parent_id": _shared._opt_str(entry_c.get("parent_id")),
+                    "reply_to_author": _shared._opt_str(entry_c.get("reply_to_author")),
+                    "relative_time": _shared._opt_str(entry_c.get("relative_time")),
+                    "badges": badges,
+                })
+            for bool_key in ("panel_present", "has_more_button", "stopped_no_growth", "sort_switched"):
+                if not isinstance(raw_meta.get(bool_key), bool):
+                    raise ValueError
+            comments_meta = {
+                "panel_present": raw_meta["panel_present"],
+                "panel_counter_text": _shared._opt_str(raw_meta.get("panel_counter_text")),
+                "panel_shown_count": _shared._opt_count(raw_meta.get("panel_shown_count")),
+                "panel_total_count": _shared._opt_count(raw_meta.get("panel_total_count")),
+                "button_comment_count": _shared._opt_count(raw_meta.get("button_comment_count")),
+                "has_more_button": raw_meta["has_more_button"],
+                "top_level_count": _shared._opt_count(raw_meta.get("top_level_count")) or 0,
+                "expanded_reply_count": _shared._opt_count(raw_meta.get("expanded_reply_count")) or 0,
+                "collapsed_reply_threads": _shared._opt_count(raw_meta.get("collapsed_reply_threads")),
+                "more_clicks": _shared._opt_count(raw_meta.get("more_clicks")) or 0,
+                "stopped_no_growth": raw_meta["stopped_no_growth"],
+                "sort_switched": raw_meta["sort_switched"],
+            }
+        else:
+            reel_comments = None
+            comments_meta = None
+            if (first is not None) != (data["comments_state"] == "visible"):
+                raise ValueError
         if first is not None:
             if not isinstance(first["text"], str):
                 raise ValueError
@@ -162,9 +228,13 @@ def _validate(data: dict) -> dict:
                 raise ValueError
         if declared != len(items) + sum(entry["count"] for entry in hidden):
             raise ValueError
-        return {**data, "media": items, "first_comment": first,
-                "likes": _shared._opt_count(data["likes"]),
-                "comment_count": _shared._opt_count(data["comment_count"])}
+        checked_out = {**data, "media": items, "first_comment": first,
+                       "likes": _shared._opt_count(data["likes"]),
+                       "comment_count": _shared._opt_count(data["comment_count"])}
+        if has_reel_comments:
+            checked_out["reel_comments"] = reel_comments
+            checked_out["comments_meta"] = comments_meta
+        return checked_out
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise FacebookAsideError("parse_error") from exc
 
@@ -299,21 +369,29 @@ def _body(data: dict) -> str:
 
 
 def fetch(url: str, *, media_dir: str | Path | None = None, with_video: bool = True,
-          comments: bool = False) -> dict:
+          comments: bool = False, limit: int | None = None) -> dict:
     """단일 Facebook 글·릴스·영상·사진 → 기존 어댑터와 같은 정규화 JSON. 재시도·자동 폴백 없음.
 
     media_dir가 없으면 기존 어댑터처럼 내려받지 않는다. 글이 가진 사진보다 적게 받으면
     meta.image_count(글의 사진 수)와 meta.local_image_count(받은 수)가 다르다.
+    릴스에서 comments=True이면 댓글 패널을 열어 정렬 전환·'댓글 더 보기' 끝까지·접힌 답글 펼치기를
+    수행하며 limit이 주어지면 그 수만큼만 수집한다.
     """
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValueError("limit은 1 이상의 정수여야 합니다.")
     target = _parse_target(url)
     _say("글 하나를 읽습니다(동시 1건·글 사이 간격·시간당 상한 자동 적용). 로그인·경고·차단 화면이 보이면 "
          "즉시 멈추고 보고하세요(같은 글 자동 반복 열기 금지).")
     with _facebook_errors():
         with _shared._acquire_aside_slot(ASIDE_LIMITS, name="facebook-aside"):
-            data = _validate(_run({
+            run_req = {
                 "mode": "post", "url": target, "comments": bool(comments),
-                "dwell_ms": _ms("post_dwell_seconds"), "budget_ms": 85_000,
-            }))
+                "dwell_ms": _ms("post_dwell_seconds"), "budget_ms": 76_000,
+            }
+            if limit is not None:
+                run_req["limit"] = limit
+            raw = _run_mcp(run_req) if comments and aside_mcp.is_reel_target(target) else _run(run_req)
+            data = _validate(raw)
             media = data["media"]
             missing = _fill_from_viewer(media, data["hidden_sets"])
         wanted = [m for m in media if with_video or m["kind"] == "image"]
@@ -343,8 +421,23 @@ def fetch(url: str, *, media_dir: str | Path | None = None, with_video: bool = T
         "comments": data["comment_count"],
     }
     if comments:
-        post["comments_raw"] = [first] if first else []
-        post["comments_label"] = {"visible": "collected", "empty": "none"}.get(data["comments_state"], "fetch_failed")
+        if data.get("reel_comments") is not None:
+            reel_cmts = data["reel_comments"]
+            cmeta = data["comments_meta"]
+            post["comments_raw"] = reel_cmts
+            post["comments_label"] = {
+                "visible": "collected", "partial": "partial", "empty": "none"
+            }.get(data["comments_state"], "fetch_failed")
+            post["comment_collection_mode"] = "reel_panel"
+            post["comments_meta"] = cmeta
+            _say(
+                f"릴스 댓글 {len(reel_cmts)}개 수집"
+                f"(최상위 {cmeta['top_level_count']}·답글 {cmeta['expanded_reply_count']}, "
+                f"패널 표기 {cmeta['panel_total_count'] if cmeta['panel_total_count'] is not None else '없음'})"
+            )
+        else:
+            post["comments_raw"] = [first] if first else []
+            post["comments_label"] = {"visible": "collected", "empty": "none"}.get(data["comments_state"], "fetch_failed")
     result = normalize(post, source=url)
     result["meta"].update(collector="aside", author=data.get("author"),
                           date_utc=_posted_at(data.get("taken_at")))

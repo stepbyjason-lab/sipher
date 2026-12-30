@@ -14,32 +14,29 @@ from playwright.async_api import async_playwright
 from parsel import Selector
 from .media_utils import extract_media, extract_text_blocks, text_from_blocks, download_media, iter_thread_posts
 
-_ROOT = Path(__file__).resolve().parents[2]  # 사본 루트(.env.local 위치)
-_LEGACY_COOKIE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "threads_cookies.json")
-def _login_path(key: str) -> Path | None:
-    """로그인 파일 경로: 사본 루트 `.env.local`의 `key` → 같은 이름의 환경변수 순. 미설정이면 None.
+from core import paths as _paths
 
-    상대경로는 사본 루트 기준으로 푼다. 어댑터 사이 공용 규칙이지만 각 어댑터가 sipher 내부를
-    import 하지 않도록 어댑터마다 같은 함수를 둔다.
-    """
-    value = None
-    env_local = _ROOT / ".env.local"
-    if env_local.is_file():
-        # utf-8-sig: 메모장 등이 붙인 BOM이 첫 키 이름에 섞이지 않게 한다.
-        for line in env_local.read_text(encoding="utf-8-sig").splitlines():
-            name, sep, raw = line.strip().partition("=")
-            if sep and name.strip() == key:
-                value = raw.strip().strip('"').strip("'") or None
-    value = value or os.environ.get(key)
-    if not value:
-        return None
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else _ROOT / path
+_DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = _DEFAULT_ROOT  # 테스트가 임시 루트로 교체할 때만 변경
+_LEGACY_COOKIE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "threads_cookies.json")
+
+
+def _login_path(key: str) -> Path | None:
+    """로그인 파일 경로 — `core.paths.login_path()` 단일 정본을 사용한다."""
+    return _paths.login_path(key, root=_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 
 def _cookie_file() -> str:
-    """`THREADS_COOKIES_FILE`이 있으면 그 자리, 없으면 기존 위치(어댑터 폴더 안). 읽기·로그인 저장 공용."""
-    return str(_login_path("THREADS_COOKIES_FILE") or _LEGACY_COOKIE_FILE)
+    """`THREADS_COOKIES_FILE`이 있으면 그 자리, `SIPHER_HOME` 명시 시 홈 `.sipher-auth/threads_cookies.json`,
+    둘 다 미설정 시 옛 `adapters/threads/threads_cookies.json`이 이미 있으면 그대로 쓰고 없으면 홈 `.sipher-auth/threads_cookies.json`."""
+    configured = _login_path("THREADS_COOKIES_FILE")
+    if configured is not None:
+        return str(configured)
+    if _paths.env_sipher_home() is not None:
+        return str(_paths.auth_dir() / "threads_cookies.json")
+    if os.path.isfile(_LEGACY_COOKIE_FILE):
+        return _LEGACY_COOKIE_FILE
+    return str(_paths.auth_dir() / "threads_cookies.json")
 
 
 COOKIE_FILE = _cookie_file()

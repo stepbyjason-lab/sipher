@@ -22,7 +22,7 @@ fetch : 어떤 지원 플랫폼 URL이든, 또는 존재하는 로컬 파일 경
   --deep            (threads) fast pass 생략, 재귀 크롤부터
                     (facebook) 사진 묶음 페이지까지 확장(글 밖 앨범 사진이 섞일 수 있음)
   --auto            (threads) fast pass 불완전 시 자동 deep 승격
-  --max-pages N     (threads) 최대 수집 페이지 수 (--deep 기본 100)
+  --max-pages N     (threads/web) 최대 수집 페이지 수 (web 기본 3, 최대 10)
   --max-replies N   (x) 타인 답글 상한(기본 100) — 저자 이어쓰기·저자 대댓글은 자르지 않음
   --from-start      (youtube) 라이브를 처음부터
   --smart/--no-smart smart 전량추출(기본 ON). URL만 넣으면 플랫폼별 미디어 다운로드,
@@ -68,11 +68,53 @@ import argparse
 import json
 import logging
 import os
+import shlex
 import sys
 from pathlib import Path
 
-from . import SUPPORTED_PLATFORMS, detect_platform, fetch
-from .render import render_markdown
+from . import paths as _paths
+
+
+_PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+
+
+def _ps_single_quote(text: str) -> str:
+    """PowerShell 단일 인용 리터럴로 감싼다(ASCII ' 및 Unicode 굽은 아포스트로피 4종 이스케이프)."""
+    for ch in _PS_SINGLE_QUOTES:
+        text = text.replace(ch, ch + ch)
+    return f"'{text}'"
+
+
+def _dependency_missing_message(exc: ModuleNotFoundError) -> str:
+    """파이썬 의존성 누락 시 실행할 준비 명령을 한/영으로 안내한다."""
+    missing = getattr(exc, "name", None) or str(exc)
+    if _paths.env_sipher_home() is not None:
+        venv_path = _paths.sipher_home() / ".venv"
+        ps_venv = _ps_single_quote(str(venv_path))
+        sh_venv = shlex.quote(str(venv_path))
+    else:
+        ps_venv = r'"$HOME\.sipher\.venv"'
+        sh_venv = '"$HOME/.sipher/.venv"'
+    return (
+        f"Missing Python dependency: {missing}\n"
+        "Install dependencies into your shared Sipher virtualenv (SIPHER_HOME/.venv, default ~/.sipher/.venv):\n"
+        f"  Windows (PowerShell): powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile lite -VenvDir {ps_venv}\n"
+        f"  macOS/Linux (Bash):   bash scripts/setup.sh lite --venv-dir {sh_venv}\n"
+        "  (Use full instead of lite for Threads/Facebook/Instagram/X, or pip install -r requirements-lite.txt / requirements-full.txt.)\n"
+        f"(파이썬 의존성이 없습니다: {missing}\n"
+        " 공유 가상환경(SIPHER_HOME/.venv, 기본 ~/.sipher/.venv)에 의존성을 설치하세요:\n"
+        f"   Windows: powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Profile lite -VenvDir {ps_venv}\n"
+        f"   macOS/Linux: bash scripts/setup.sh lite --venv-dir {sh_venv}\n"
+        "   전체 프로필은 lite 대신 full을 지정하거나 pip install -r requirements-lite.txt / requirements-full.txt 를 실행하세요.)"
+    )
+
+
+try:
+    from . import SUPPORTED_PLATFORMS, detect_platform, fetch
+    from .render import render_markdown
+except ModuleNotFoundError as _boot_exc:
+    print(_dependency_missing_message(_boot_exc), file=sys.stderr)
+    raise SystemExit(1) from _boot_exc
 
 _log = logging.getLogger(__name__)
 
@@ -108,28 +150,35 @@ def main(argv: list[str] | None = None) -> int:
             "(Threads 진행 event는 stderr JSON Lines, stdout은 최종 결과만 출력. partial은 root 수집 후 "
             "continuation 일부가 시간 예산 안에 해소되지 않은 정상 결과이며 resolution.status/partial_reason을 확인). "
             "Login files: platforms that need a login read their cookie/session file path from "
-            ".env.local in the sipher folder (or the same-named environment variable); relative "
-            "paths resolve from that folder. Keys: X_COOKIES_FILE, THREADS_COOKIES_FILE, "
-            "FACEBOOK_PROFILE_DIR, FACEBOOK_COOKIES_FILE, INSTAGRAM_SESSION_FILE. Keep the files in "
-            ".sipher-auth/ (ignored by git). A command-line option wins over .env.local. "
+            "SIPHER_HOME/.env.local (default ~/.sipher/.env.local; if SIPHER_HOME is unset and an "
+            "existing .env.local sits in the sipher folder, that file is still read) or the "
+            "same-named environment variable; relative paths resolve from that .env.local folder. "
+            "Keys: X_COOKIES_FILE, THREADS_COOKIES_FILE, FACEBOOK_PROFILE_DIR, FACEBOOK_COOKIES_FILE, "
+            "INSTAGRAM_SESSION_FILE. Keep the files in .sipher-auth/ under SIPHER_HOME (default "
+            "~/.sipher/.sipher-auth/; ignored by git). Shared locks also live in that .sipher-auth/ "
+            "folder across plugin versions. A command-line option wins over .env.local. "
             "X posts need your x.com login cookies (Netscape-format file); without valid cookies the "
-            "fetch ends with an AuthRequired error, never an empty result "
-            "(로그인 파일: 로그인이 필요한 플랫폼은 sipher 폴더 .env.local(또는 같은 이름의 환경변수)에서 "
-            "쿠키·세션 파일 경로를 읽고, 상대경로는 그 폴더 기준. 파일은 .sipher-auth/에 둔다(git 제외). "
-            "명령줄 옵션이 .env.local보다 우선. X는 로그인 쿠키 필수 — 없거나 만료되면 AuthRequired 오류)."
+            "fetch ends with an AuthRequired error, never an empty result. "
+            "Facebook opens one post at a time (serialized automatically; no concurrent windows or jobs). "
+            "(로그인 파일: 로그인이 필요한 플랫폼은 SIPHER_HOME/.env.local(기본 ~/.sipher/.env.local; "
+            "SIPHER_HOME 미설정이고 sipher 폴더에 기존 .env.local이 있으면 그대로 사용) 또는 같은 이름의 "
+            "환경변수에서 쿠키·세션 파일 경로를 읽고, 상대경로는 그 .env.local이 있는 폴더 기준. "
+            "파일과 공유 잠금은 SIPHER_HOME/.sipher-auth/(기본 ~/.sipher/.sipher-auth/)에 둔다(git 제외). "
+            "명령줄 옵션이 .env.local보다 우선. X는 로그인 쿠키 필수 — 없거나 만료되면 AuthRequired 오류. "
+            "페이스북은 한 번에 하나씩만 연다 — 여러 창·작업 동시 실행 자동 직렬화)."
         ))
     pf.add_argument("url", help="URL or local file path (URL 또는 로컬 파일 경로)")
     pf.add_argument("--collector", choices=["aside", "instaloader"], default=None,
                     help="aside: read-only browser collection (Instagram default: cookie-free 1x original media "
                          "download; single post/reel URL only, adapter enforces 1-at-a-time lock, min interval, "
                          "and hourly window cap, reporting next retry time on limit without queuing or cookie "
-                         "fallback; stop on first warning/login/block. TikTok opt-in: no media download; confirm "
-                         "remaining KST daily budget 2/account before use. Facebook opt-in: reads one post in your Aside "
+                         "fallback; stop on first warning/login/block. TikTok opt-in: no media download; stop on "
+                         "login/captcha/account-warning. Facebook opt-in: reads one post in your Aside "
                          "browser without a cookie file, staying 20-40s on the post and 6-12s per photo). instaloader: Instagram cookie-session "
                          "path, explicit only (subject to account rate limit/lock). "
                          "(aside: Instagram 기본[원본 미디어 1회 내려받기 · 단일 URL 1건만 허용 · 동시 1건 잠금/최소 간격/"
                          "시간당 상한 자동 적용 및 초과 시 대기열·쿠키 전환 없이 재시도 시각 안내 · 첫 경고/로그인/차단 시 "
-                         "즉시 중단] · TikTok 선택[미디어 없음 · 계정당 KST 하루 2회 잔여 확인] · Facebook 선택[쿠키 파일 없이 글 하나를 읽음 · "
+                         "즉시 중단] · TikTok 선택[미디어 없음 · 로그인/캡차/계정 경고 시 즉시 중단] · Facebook 선택[쿠키 파일 없이 글 하나를 읽음 · "
                          "글 20~40초·사진 장당 6~12초 머묾]. instaloader: "
                          "Instagram 쿠키 세션 경로, 명시할 때만[계정 제한·잠금 유지])")
     pf.add_argument("--json", action="store_true", dest="json_output",
@@ -154,11 +203,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="(threads) keep other users' replies in the fast pass "
                          "(타인 댓글도 수집, 기본은 원글 및 저자 연속글만)")
     pf.add_argument("--max-pages", type=int, default=None, dest="max_pages",
-                     help="(threads) page cap; --deep default 100 "
-                          "(최대 페이지 수, --deep 기본 100)")
+                     help="(threads/web) page cap; web default 3, maximum 10; threads --deep default 100 "
+                          "(최대 페이지 수: web 기본 3·최대 10, threads --deep 기본 100)")
     pf.add_argument("--max-replies", type=int, default=None, dest="max_replies",
                      help="(x) cap on other users' replies, default 100; author thread and "
                           "author replies are never cut (타인 답글 상한, 저자 글은 자르지 않음)")
+    pf.add_argument("--limit", type=int, default=None, dest="comment_limit",
+                     help="(facebook) cap on collected comments; omit to collect all available "
+                          "comments (댓글 수집 개수 상한, 미지정 시 끝까지 수집)")
     pf.add_argument("--from-start", action="store_true", dest="from_start",
                      help="(youtube) capture a live stream from the beginning "
                           "(라이브를 처음부터)")
@@ -265,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         kwargs["max_pages"] = args.max_pages
     if args.max_replies is not None:
         kwargs["max_replies"] = args.max_replies
+    if args.comment_limit is not None:
+        kwargs["limit"] = args.comment_limit
     if args.from_start:
         kwargs["from_start"] = True
     if args.with_transcript:
@@ -302,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             smart=args.smart,
             ocr=args.ocr,
             transcribe=args.transcribe,
+            comments=True if args.comment_limit is not None else None,
             whisper_model=args.whisper_model,
             whisper_device=args.whisper_device,
             whisper_compute=args.whisper_compute,
@@ -310,6 +365,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\n중단됨", file=sys.stderr)
         return 130
+    except ModuleNotFoundError as e:
+        print(_dependency_missing_message(e), file=sys.stderr)
+        return 1
     except (ValueError, RuntimeError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1

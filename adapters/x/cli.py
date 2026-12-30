@@ -3,7 +3,7 @@ sipher-x CLI.
 
   python -m adapters.x.cli fetch <URL> [--download] [--media-dir DIR] [--max-replies N]
 
-쿠키: `.env.local`(또는 환경변수)의 `X_COOKIES_FILE=<넷스케이프 쿠키 파일 경로>`.
+쿠키: `SIPHER_HOME/.env.local`(기본 `~/.sipher/.env.local`, 기존 저장소 `.env.local` 호환) 또는 환경변수의 `X_COOKIES_FILE=<넷스케이프 쿠키 파일 경로>`.
 """
 from __future__ import annotations
 

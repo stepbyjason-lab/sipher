@@ -16,8 +16,11 @@ playwright는 fetch/scrape 실행 시에만 지연 import(normalize/parse_url은
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +30,39 @@ __all__ = ["fetch", "scrape_profile_normalized", "parse_url", "normalize",
            "auth", "scrape", "refetch_images", "refetch_video"]
 
 _log = logging.getLogger(__name__)
+# Facebook은 한 번에 하나씩만 연다(여러 창·작업 동시 실행 금지, 횟수·건수 상한 없음).
+# aside 경로(facebook-aside.lock)와 같은 파일 락을 공유해 기본 경로·aside 경로 간 동시 실행도 막는다.
+_FACEBOOK_LOCK_NAME = "facebook-aside"
+_FACEBOOK_LOCK_TIMEOUT = 900.0
+_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _facebook_lock(timeout: float | None = None):
+    """Facebook 수집을 한 번에 하나씩 차례로 실행한다(Instagram 파일 락 재사용, 횟수 상한 없음)."""
+    from adapters.instagram import aside as _ig_aside
+
+    wait_timeout = _FACEBOOK_LOCK_TIMEOUT if timeout is None else float(timeout)
+    guard_dir = _ig_aside._guard_dir()
+    guard_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = guard_dir / f"{_FACEBOOK_LOCK_NAME}.lock"
+    deadline = time.monotonic() + max(0.0, wait_timeout)
+    acquired = _THREAD_LOCK.acquire(timeout=max(0.0, wait_timeout))
+    if not acquired:
+        raise RuntimeError(
+            "Facebook 동시 실행 잠금 대기 시간을 초과했습니다. 다른 Facebook 수집이 끝난 뒤 다시 시도하세요."
+        )
+    try:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            with _ig_aside._file_lock(lock_path, timeout=remaining):
+                yield
+        except _ig_aside.InstagramAsideError as exc:
+            raise RuntimeError(
+                "Facebook 동시 실행 잠금 대기 시간을 초과했습니다. 다른 Facebook 수집이 끝난 뒤 다시 시도하세요."
+            ) from exc
+    finally:
+        _THREAD_LOCK.release()
 
 # 포스트(개별 글) 식별자 — 하나라도 있으면 'post'. 없으면 'profile/page' 타임라인.
 # /share/p/<id> (포스트)·/share/v/<id> (영상)·/share/r/ 등 공유 단축링크도 개별 글 → post.
@@ -83,6 +119,10 @@ def _merge_enriched(permalink: str, *, base: dict | None = None,
     if cmt is not None:  # comments=True 옵트인일 때만 채움(기본은 키 자체가 없어 정직 not_collected 유지)
         merged["comments_raw"] = cmt.get("comments") or []
         merged["comments_label"] = cmt.get("comments_label", "none")
+        if "comment_collection_mode" in cmt:
+            merged["comment_collection_mode"] = cmt["comment_collection_mode"]
+        if cmt.get("comments_meta") is not None:
+            merged["comments_meta"] = cmt["comments_meta"]
     return merged
 
 
@@ -120,8 +160,8 @@ def normalize(post: dict, *, source: str) -> dict:
     local_videos = post.get("local_videos") or []
     has_comment_attempt = "comments_raw" in post
     comments_raw = post.get("comments_raw") or []
-    comments = [
-        {
+    def _norm_comment(c: dict) -> dict:
+        item = {
             "id": c.get("id"),
             "author": c.get("author"),
             "text": c.get("text") or "",
@@ -129,11 +169,25 @@ def normalize(post: dict, *, source: str) -> dict:
             "reply_count": c.get("reply_count", 0),
             "media_paths": c.get("media_paths") or [],
         }
-        for c in comments_raw
-    ] if has_comment_attempt else []
+        # R01-H4: 릴스 댓글 구조화 필드(일반 게시물 등 기존 입력에는 키가 없으므로 출력 스키마 무변경)
+        if "is_reply" in c:
+            item.update({
+                "is_reply": bool(c.get("is_reply")),
+                "parent_id": c.get("parent_id"),
+                "reply_to_author": c.get("reply_to_author"),
+                "relative_time": c.get("relative_time"),
+                "badges": list(c.get("badges") or []),
+            })
+        return item
+
+    comments = [_norm_comment(c) for c in comments_raw] if has_comment_attempt else []
     comments_label = post.get("comments_label", _DEFAULT_COMMENTS_LABEL) if has_comment_attempt \
         else _DEFAULT_COMMENTS_LABEL
-    comment_collection_mode = "first_only" if has_comment_attempt else "not_requested"
+    comment_collection_mode = (
+        post.get("comment_collection_mode")
+        if has_comment_attempt and post.get("comment_collection_mode")
+        else ("first_only" if has_comment_attempt else "not_requested")
+    )
     # R01-H1: 최종 주소(리다이렉트된 page.url)가 릴스·영상이면 그것, 아니면 입력 주소의 종류.
     # post_video_count는 포커스 글 안 <video> 수(모르면 None) — 릴스·영상 주소면 1 이상.
     post_kind = _post_kind(post.get("final_url"))
@@ -144,15 +198,7 @@ def normalize(post: dict, *, source: str) -> dict:
         post_video_count = None
     if post_kind in ("reel", "video"):
         post_video_count = max(post_video_count or 0, 1)
-    return {
-        "source": source,
-        "platform": "facebook",
-        "body_text": post.get("text", ""),
-        "comments": comments,
-        "ocr_text": [],          # sipher 정규화 단계(어댑터 밖)에서 채움
-        "transcript": None,      # 영상 전사는 note-factory/whisper(어댑터 밖)
-        "media_paths": list(local_images) + list(local_videos),
-        "meta": {
+    meta = {
             "permalink": post.get("permalink"),
             "image_count": len(post.get("image_urls") or []),
             "video_count": len(post.get("video_urls") or []),  # 페이지 전체 계수(추천·다음 릴스 포함)
@@ -168,7 +214,34 @@ def normalize(post: dict, *, source: str) -> dict:
             "comments_label": comments_label,
             "comment_collection_mode": comment_collection_mode,
             "fetched_at": datetime.now(timezone.utc).isoformat(),
-        },
+    }
+    comments_meta = post.get("comments_meta")
+    if isinstance(comments_meta, dict):
+        meta.update({
+            "comments_panel_counter": comments_meta.get("panel_counter_text"),
+            "comments_panel_shown": comments_meta.get("panel_shown_count"),
+            "comments_panel_total": comments_meta.get("panel_total_count"),
+            "comments_button_count": comments_meta.get("button_comment_count"),
+            "comments_has_more": comments_meta.get("has_more_button"),
+            "comments_top_level_count": comments_meta.get("top_level_count"),
+            "comments_expanded_reply_count": comments_meta.get("expanded_reply_count"),
+            "comments_collapsed_reply_threads": comments_meta.get("collapsed_reply_threads"),
+        })
+        if "more_clicks" in comments_meta:
+            meta["comments_more_clicks"] = comments_meta.get("more_clicks")
+        if "stopped_no_growth" in comments_meta:
+            meta["comments_stopped_no_growth"] = comments_meta.get("stopped_no_growth")
+        if "sort_switched" in comments_meta:
+            meta["comments_sort_switched"] = comments_meta.get("sort_switched")
+    return {
+        "source": source,
+        "platform": "facebook",
+        "body_text": post.get("text", ""),
+        "comments": comments,
+        "ocr_text": [],          # sipher 정규화 단계(어댑터 밖)에서 채움
+        "transcript": None,      # 영상 전사는 note-factory/whisper(어댑터 밖)
+        "media_paths": list(local_images) + list(local_videos),
+        "meta": meta,
     }
 
 
@@ -178,73 +251,120 @@ def _open_auth(p, *, auth_mode, profile_dir, cookies_path, browser_name, headles
         browser_name=browser_name, headless=headless)
 
 
+def _validate_limit(limit: int | None) -> int | None:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit은 1 이상의 정수여야 합니다.")
+    return limit
+
+
+def _comment_mode(limit: int | None) -> str:
+    return "first_only" if limit == 1 else ("limited" if limit is not None else "all")
+
+
 def _maybe_fetch_comments(ctx, permalink: str, *, comments: bool,
-                          caption_snippet: str | None = None) -> dict | None:
+                          caption_snippet: str | None = None,
+                          limit: int | None = None,
+                          _visit: scrape._PostVisit | None = None) -> dict | None:
     """comments=True일 때만 scrape.enrich_post_comments 호출(round-14 옵트인).
 
-    한 포스트의 댓글 보강 실패가 전체 fetch를 죽이지 않는다(계약 §Reliability) —
-    실패 시 label="fetch_failed"으로 degrade(round-16: '댓글0'과 구분), 예외를 삼키지 않고 로그만 남긴다.
-
-    round-B: comments=True의 의미를 "가능한 댓글 수집"에서 "첫 top-level 댓글 1개만
-    수집"으로 축소한다 — `limit=1, max_expand=0`으로 호출해 "답글 N개" 확장 클릭
-    루프를 첫 댓글 모드에서 생략한다(첫 화면에 표시되는 첫 댓글은 사실상 항상 초기
-    DOM 렌더에 포함돼 있어 확장이 불필요, 계약 §Facebook 필수변경).
+    R01-H4: 옛 첫 댓글 고정(limit=1, max_expand=0)을 걷어내고 기본 전체 수집(limit=None)으로
+    호출한다. 사용자가 limit을 지정한 때만 그 수를 전달한다.
+    로그인 창(AuthError) 및 경고·캡차·차단(FacebookBlockError)은 삼키지 않고 그대로 호출 측으로 올린다.
+    그 밖의 보강 예외는 포스트 본문·미디어를 살리기 위해 fetch_failed로 degrade한다.
     """
+    limit = _validate_limit(limit)
     if not comments:
         return None
     try:
-        return scrape.enrich_post_comments(
-            ctx, permalink, caption_snippet=caption_snippet, limit=1, max_expand=0)
-    except Exception as e:  # 댓글 보강 자체가 예기치 않게 죽어도 포스트 전체는 살린다
+        kwargs: dict = {"caption_snippet": caption_snippet, "limit": limit}
+        if _visit is not None:
+            kwargs["_visit"] = _visit
+        return scrape.enrich_post_comments(ctx, permalink, **kwargs)
+    except (auth.AuthError, scrape.FacebookBlockError):
+        raise
+    except Exception as e:  # 댓글 보강 자체가 예기치 않게 죽어도 포스트 전체는 살린다(인증·차단 실패 제외)
         _log.warning("댓글 보강 실패(포스트는 계속 진행) %s — %s",
                      scrape._redact(permalink), type(e).__name__)
-        return {"comments": [], "comments_label": "fetch_failed"}
+        return {
+            "comments": [],
+            "comments_label": "fetch_failed",
+            "comment_collection_mode": _comment_mode(limit),
+        }
+
+
+def _enrich_single_post(ctx, permalink: str, *, media_dir: str | Path | None,
+                        deep: bool, with_video: bool, comments: bool,
+                        limit: int | None, base: dict | None = None) -> dict:
+    """단일 포스트/릴스의 이미지·영상·댓글 보강을 열린 페이지 1회 방문(_PostVisit)으로 수행해 병합한다."""
+    visit = scrape._PostVisit(
+        capture_video=with_video,
+        video_filter=refetch_video._is_fb_video_cdn if with_video else None,
+    )
+    try:
+        img = refetch_images.enrich_post_images(
+            ctx, permalink, media_dir=media_dir, deep=deep, _visit=visit
+        )
+        vid = (
+            refetch_video.enrich_post_videos(ctx, permalink, media_dir=media_dir, _visit=visit)
+            if with_video
+            else None
+        )
+        cmt = _maybe_fetch_comments(
+            ctx,
+            permalink,
+            comments=comments,
+            caption_snippet=img.get("text", "")[:80] or visit.collapsed_snippet,
+            limit=limit,
+            _visit=visit,
+        )
+        return _merge_enriched(permalink, base=base, img=img, vid=vid, cmt=cmt)
+    finally:
+        visit.close()
 
 
 def fetch(url: str, *, media_dir: str | Path | None = None,
           auth_mode: str | None = None, profile_dir: str | Path | None = None,
           cookies_path: str | Path | None = None, browser_name: str = "firefox",
           headless: bool = True, with_video: bool = True, deep: bool = False,
-          comments: bool = False) -> dict:
+          comments: bool = False, limit: int | None = None) -> dict:
     """단일 포스트 permalink → 정규화 JSON dict.
 
-    인증 context를 열어 풀사이즈 이미지(T3) + 영상(T4)을 보강한 뒤 정규화한다.
-    프로필/페이지 URL이면 ValueError(전체 수집은 scrape_profile_normalized 사용).
+    인증 context를 열어 단일 페이지 방문으로 풀사이즈 이미지(T3) + 영상(T4) + 댓글(옵트인)을
+    보강한 뒤 정규화한다. 프로필/페이지 URL이면 ValueError(전체 수집은 scrape_profile_normalized 사용).
     media_dir 지정 시 미디어 다운로드 + media_paths 채움.
     deep=True면 앨범 set 전체 확장(과수집 위험, 옵트인) — 기본은 포스트(article) 한정.
-    comments=False(기본): 댓글 보강을 시도하지 않는다(meta.comment_collection_mode=
-    "not_requested").
-    comments=True(round-B: "첫 top-level 댓글 1개만"): 첫 화면에 표시되는 첫 top-level
-    댓글 1개만 보강한다(옵트인 — 기본 off, DOM 왕복 추가비용). "답글 N개" 확장 클릭
-    루프는 생략한다(첫 댓글은 사실상 항상 초기 DOM 렌더에 포함돼 확장이 불필요).
-    meta.comment_collection_mode="first_only"는 성공/실패와 무관하게 "정책상 첫
-    댓글만 시도했다"는 사실을 표시 — 실제 성공/실패/권한 문제는 기존
-    meta.comments_label(collected/partial/none/fetch_failed)이 표현한다.
+    comments=False(기본): 댓글 보강을 시도하지 않는다(meta.comment_collection_mode="not_requested").
+    comments=True: 댓글 정렬('모든 댓글'), '댓글 더 보기', 접힌 답글을 더 나올 것이 없을 때까지
+    펼쳐 수집한다. limit 지정 시 그 수만큼만 수집한다. 로그인·보안 확인·경고 화면이 뜨면 즉시 중단한다.
     """
     from playwright.sync_api import sync_playwright  # 지연 import(테스트성)
 
+    limit = _validate_limit(limit)
     kind, _target = parse_url(url)
     if kind != "post":
         raise ValueError(
             "포스트 permalink가 필요합니다(프로필/페이지 전체는 scrape_profile_normalized 사용).")
 
-    with sync_playwright() as p:
-        _log.info("인증 컨텍스트 여는 중(mode=%s, headless=%s)...", auth_mode or "auto", headless)
-        ctx, browser = _open_auth(p, auth_mode=auth_mode, profile_dir=profile_dir,
-                                  cookies_path=cookies_path, browser_name=browser_name,
-                                  headless=headless)
-        _log.info("인증 OK — 포스트 수집 시작 %s", scrape._redact(url))
-        try:
-            img = refetch_images.enrich_post_images(ctx, url, media_dir=media_dir, deep=deep)
-            vid = refetch_video.enrich_post_videos(ctx, url, media_dir=media_dir) if with_video else None
-            cmt = _maybe_fetch_comments(ctx, url, comments=comments, caption_snippet=img.get("text", "")[:80] or None)
-            post = _merge_enriched(url, img=img, vid=vid, cmt=cmt)
-        finally:
+    with _facebook_lock():
+        with sync_playwright() as p:
+            _log.info("인증 컨텍스트 여는 중(mode=%s, headless=%s)...", auth_mode or "auto", headless)
+            ctx, browser = _open_auth(p, auth_mode=auth_mode, profile_dir=profile_dir,
+                                      cookies_path=cookies_path, browser_name=browser_name,
+                                      headless=headless)
+            _log.info("인증 OK — 포스트 수집 시작 %s", scrape._redact(url))
             try:
-                ctx.close()
+                post = _enrich_single_post(
+                    ctx, url, media_dir=media_dir, deep=deep,
+                    with_video=with_video, comments=comments, limit=limit,
+                )
             finally:
-                if browser is not None:
-                    browser.close()
+                try:
+                    ctx.close()
+                finally:
+                    if browser is not None:
+                        browser.close()
     return normalize(post, source=url)
 
 
@@ -255,47 +375,54 @@ def scrape_profile_normalized(target: str, *, media_dir: str | Path | None = Non
                               browser_name: str = "firefox", headless: bool = True,
                               max_scrolls: int = 300, enrich: bool = True,
                               with_video: bool = True, deep: bool = False,
-                              comments: bool = False) -> list[dict]:
+                              comments: bool = False,
+                              limit: int | None = None) -> list[dict]:
     """프로필/페이지 타임라인 → 정규화 dict 배열.
 
     1) scrape.scrape_profile로 타임라인 순회(permalink·썸네일·영상 URL 수집).
-    2) enrich=True면 각 permalink를 재방문해 풀사이즈 이미지(T3)+영상(T4) 보강.
-    3) comments=True면 각 permalink를 추가로 재방문해 첫 top-level 댓글 1개만 보강한다
-       (round-14 옵트인 → round-B: "가능한 댓글 수집"에서 "첫 댓글 1개만"으로 축소,
-       `fetch()` docstring 참조).
-    4) per-post normalize(한 건 실패가 전체를 버리지 않음).
+    2) enrich=True면 각 permalink를 포스트당 1회 방문해 풀사이즈 이미지(T3)+영상(T4)+댓글을 보강.
+    3) enrich=False이고 comments=True면 각 permalink의 댓글만 보강한다(limit 지정 시 그 수만큼,
+       미지정 시 더 나올 것이 없을 때까지 전체 수집).
+    4) per-post normalize(인증 실패 AuthError 및 경고·캡차 FacebookBlockError는 즉시 전파하고 그 밖의 단건 실패만 건너뜀).
     """
     from playwright.sync_api import sync_playwright  # 지연 import
 
-    with sync_playwright() as p:
-        ctx, browser = _open_auth(p, auth_mode=auth_mode, profile_dir=profile_dir,
-                                  cookies_path=cookies_path, browser_name=browser_name,
-                                  headless=headless)
-        results: list[dict] = []
-        try:
-            posts = scrape.scrape_profile(ctx, target, media_dir=media_dir,
-                                          max_scrolls=max_scrolls)
-            for base in posts:
-                permalink = base.get("permalink")
-                try:
-                    if enrich and permalink:
-                        img = refetch_images.enrich_post_images(ctx, permalink, media_dir=media_dir, deep=deep)
-                        vid = refetch_video.enrich_post_videos(ctx, permalink, media_dir=media_dir) if with_video else None
-                        cmt = _maybe_fetch_comments(ctx, permalink, comments=comments,
-                                                    caption_snippet=img.get("text", "")[:80] or None)
-                        merged = _merge_enriched(permalink, base=base, img=img, vid=vid, cmt=cmt)
-                    else:
-                        cmt = _maybe_fetch_comments(ctx, permalink, comments=comments) if permalink else None
-                        merged = _merge_enriched(permalink or "", base=base, cmt=cmt)
-                    results.append(normalize(merged, source=permalink or target))
-                except Exception as e:  # 한 포스트 실패 → 로그 후 계속
-                    _log.warning("포스트 정규화 실패 %s — %s",
-                                 scrape._redact(permalink or ""), type(e).__name__)
-        finally:
+    limit = _validate_limit(limit)
+    with _facebook_lock():
+        with sync_playwright() as p:
+            ctx, browser = _open_auth(p, auth_mode=auth_mode, profile_dir=profile_dir,
+                                      cookies_path=cookies_path, browser_name=browser_name,
+                                      headless=headless)
+            results: list[dict] = []
             try:
-                ctx.close()
+                posts = scrape.scrape_profile(ctx, target, media_dir=media_dir,
+                                              max_scrolls=max_scrolls)
+                for base in posts:
+                    permalink = base.get("permalink")
+                    try:
+                        if enrich and permalink:
+                            merged = _enrich_single_post(
+                                ctx, permalink, media_dir=media_dir, deep=deep,
+                                with_video=with_video, comments=comments,
+                                limit=limit, base=base,
+                            )
+                        else:
+                            cmt = (
+                                _maybe_fetch_comments(ctx, permalink, comments=comments, limit=limit)
+                                if permalink else None
+                            )
+                            merged = _merge_enriched(permalink or "", base=base, cmt=cmt)
+                        results.append(normalize(merged, source=permalink or target))
+                    except (auth.AuthError, scrape.FacebookBlockError):
+                        raise
+                    except Exception as e:  # 한 포스트 실패 → 로그 후 계속
+                        _log.warning("포스트 정규화 실패 %s — %s",
+                                     scrape._redact(permalink or ""), type(e).__name__)
             finally:
-                if browser is not None:
-                    browser.close()
+                try:
+                    ctx.close()
+                finally:
+                    if browser is not None:
+                        browser.close()
     _log.info("프로필 수집 완료 posts=%d", len(results))
     return results

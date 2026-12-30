@@ -29,6 +29,8 @@ import·단위 테스트 가능(threads의 playwright 지연 임포트와 동일
 """
 from __future__ import annotations
 
+from html.parser import HTMLParser
+import json
 import logging
 import os
 import re
@@ -40,28 +42,16 @@ from urllib.parse import urlsplit
 
 __all__ = ["fetch", "parse_url", "normalize", "InstagramAccessError"]
 
+from core import paths as _paths
+
 _log = logging.getLogger(__name__)
-_ROOT = Path(__file__).resolve().parents[2]  # 사본 루트(.env.local 위치)
+_DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = _DEFAULT_ROOT  # 테스트가 임시 루트로 교체할 때만 변경
+
 
 def _login_path(key: str) -> Path | None:
-    """로그인 파일 경로: 사본 루트 `.env.local`의 `key` → 같은 이름의 환경변수 순. 미설정이면 None.
-
-    상대경로는 사본 루트 기준으로 푼다. 어댑터 사이 공용 규칙이지만 각 어댑터가 sipher 내부를
-    import 하지 않도록 어댑터마다 같은 함수를 둔다.
-    """
-    value = None
-    env_local = _ROOT / ".env.local"
-    if env_local.is_file():
-        # utf-8-sig: 메모장 등이 붙인 BOM이 첫 키 이름에 섞이지 않게 한다.
-        for line in env_local.read_text(encoding="utf-8-sig").splitlines():
-            name, sep, raw = line.strip().partition("=")
-            if sep and name.strip() == key:
-                value = raw.strip().strip('"').strip("'") or None
-    value = value or os.environ.get(key)
-    if not value:
-        return None
-    path = Path(value).expanduser()
-    return path if path.is_absolute() else _ROOT / path
+    """로그인 파일 경로 — `core.paths.login_path()` 단일 정본을 사용한다."""
+    return _paths.login_path(key, root=_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 MediaLabel = Literal["none", "downloaded", "partially_downloaded", "download_failed"]
 CommentsLabel = Literal["not_requested", "collected", "login_required", "fetch_failed"]
@@ -79,7 +69,8 @@ AccessLabel = Literal["ok", "anonymous_blocked", "session_failed"]
 # R09-H2: 11-07 세션 요청이 `400 feedback_required`(spam)를 받고도 멈추지 않아 계정이
 # 임시 잠겼다. 세션 요청이 계정 경고를 받으면 이 파일을 남기고 멈추며, 파일이 있으면
 # 세션 요청을 네트워크 전에 거절한다. 시간이 지나도 풀지 않는다 — 사용자가 지운다.
-_ACCOUNT_LOCK = _ROOT / ".sipher-auth" / "instagram-account-warning.lock"
+_DEFAULT_ACCOUNT_LOCK = _DEFAULT_ROOT / ".sipher-auth" / _paths.ACCOUNT_WARNING_LOCK_NAME
+_ACCOUNT_LOCK = _DEFAULT_ACCOUNT_LOCK  # 테스트가 임시 경로로 교체할 때만 변경
 _ACCOUNT_WARNING = re.compile(
     r"(?<![a-z0-9])(?:feedback_required|spam|checkpoint|challenge|login"
     r"|too many requests|429(?![0-9]))",
@@ -88,33 +79,47 @@ _ACCOUNT_WARNING = re.compile(
 _UNLOCK_HINT = "사용자가 계정 상태를 확인한 뒤 이 파일을 지우면 풀립니다"
 
 
+def _account_lock_write_path() -> Path:
+    if _ACCOUNT_LOCK != _DEFAULT_ACCOUNT_LOCK:
+        return _ACCOUNT_LOCK
+    return _paths.account_warning_lock_path()
+
+
+def _account_lock_check_paths() -> tuple[Path, ...]:
+    if _ACCOUNT_LOCK != _DEFAULT_ACCOUNT_LOCK:
+        return (_ACCOUNT_LOCK,)
+    return _paths.account_warning_lock_candidates(root=_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
+
+
 def _check_account_lock() -> None:
-    """잠금 파일이 있으면 세션 요청을 내보내기 전에 거절한다."""
-    if not _ACCOUNT_LOCK.exists():
+    """잠금 파일이 있으면(홈·저장소 양쪽 검사) 세션 요청을 내보내기 전에 거절한다."""
+    found = next((p for p in _account_lock_check_paths() if p.exists()), None)
+    if found is None:
         return
     try:
-        detail = _ACCOUNT_LOCK.read_text(encoding="utf-8").strip()
+        detail = found.read_text(encoding="utf-8").strip()
     except OSError as e:
         detail = f"(잠금 파일 읽기 실패: {e})"
     raise InstagramAccessError(
-        f"instagram: 계정 경고 잠금 중이라 요청하지 않았습니다 — {_ACCOUNT_LOCK}\n"
+        f"instagram: 계정 경고 잠금 중이라 요청하지 않았습니다 — {found}\n"
         f"{detail}\n{_UNLOCK_HINT}.",
         access_label="session_failed",
     )
 
 
 def _stop_if_account_warning(e: BaseException) -> None:
-    """세션 요청 예외가 계정 경고면 잠금 파일을 남기고 멈춘다. 아니면 아무것도 안 한다."""
+    """세션 요청 예외가 계정 경고면 홈 잠금 파일을 남기고 멈춘다. 아니면 아무것도 안 한다."""
     if isinstance(e, InstagramAccessError):
         raise e  # 응답 경계에서 이미 만든 잠금·원인·중단을 그대로 보존한다.
     cause = f"{type(e).__name__}: {e}"
     if not _ACCOUNT_WARNING.search(cause):
         return
     cause = cause[:300]
+    lock_path = _account_lock_write_path()
     written = ""
     try:
-        _ACCOUNT_LOCK.parent.mkdir(parents=True, exist_ok=True)
-        _ACCOUNT_LOCK.write_text(
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(
             f"{datetime.now(timezone.utc).isoformat()}\n{cause}\n{_UNLOCK_HINT}.\n",
             encoding="utf-8",
         )
@@ -122,37 +127,279 @@ def _stop_if_account_warning(e: BaseException) -> None:
         written = f" (잠금 파일 쓰기 실패: {w})"
     raise InstagramAccessError(
         f"instagram: 계정 경고를 받아 멈췄습니다 — {cause}\n"
-        f"잠금 파일: {_ACCOUNT_LOCK}{written}\n{_UNLOCK_HINT}.",
+        f"잠금 파일: {lock_path}{written}\n{_UNLOCK_HINT}.",
         access_label="session_failed",
     ) from e
 
 
+_WARNING_PATH = re.compile(r"/(?:accounts/login|challenge|checkpoint)(?:/|$)", re.I)
+_META_REFRESH_URL = re.compile(r"url\s*=\s*['\"]?([^'\";\s]+)", re.I)
+_FB_DTSG_TOKEN = re.compile(r'"DTSGInitialData",\[\],\{[^{}]*"token":"([^"]+)"')
+_STRICT_JSON_WARNING = re.compile(
+    r"(?<![a-z0-9])(?:feedback_required|checkpoint_required|challenge_required|login_required)",
+    re.I,
+)
+_HTML_TITLE_WARNING_PATTERNS = (
+    (re.compile(r"^\s*(?:checkpoint|계정\s*확인)(?:\s*[•|\-—:·]|$)", re.I), "checkpoint"),
+    (re.compile(r"^\s*(?:challenge|security\s+check|보안\s*확인|본인\s*확인)(?:\s*[•|\-—:·]|$)", re.I), "challenge"),
+    (re.compile(r"^\s*(?:log\s*in|sign\s*in|로그인)(?:\s*[•|\-—:·]|$)", re.I), "login"),
+    (
+        re.compile(
+            r"(?:help\s+us\s+confirm\s+it['’]s\s+you|confirm\s+your\s+identity"
+            r"|account\s+(?:has\s+been\s+|is\s+)?(?:temporarily\s+)?(?:locked|suspended|disabled)"
+            r"|we\s+suspended\s+your\s+account"
+            r"|계정이\s*(?:일시적으로\s*)?(?:잠겼|정지|비활성화|제한))",
+            re.I,
+        ),
+        "checkpoint",
+    ),
+)
+_HTML_TEXT_WARNING_PATTERNS = (
+    (
+        re.compile(
+            r"\bfeedback_required\b|we\s+restrict\s+certain\s+activity"
+            r"|action\s+blocked|temporarily\s+blocked"
+            r"|특정\s*활동을\s*제한|작업이\s*차단|일시적으로\s*차단",
+            re.I,
+        ),
+        "feedback_required",
+    ),
+    (
+        re.compile(
+            r"\bcheckpoint_required\b|help\s+us\s+confirm\s+it['’]s\s+you|confirm\s+it['’]s\s+you"
+            r"|we\s+detected\s+unusual\s+activity|unusual\s+login\s+attempt|suspicious\s+activity"
+            r"|your\s+account\s+has\s+been\s+(?:temporarily\s+)?(?:locked|suspended|disabled|restricted)"
+            r"|account\s+is\s+temporarily\s+locked|we\s+suspended\s+your\s+account|verify\s+your\s+account"
+            r"|계정이\s*(?:일시적으로\s*)?(?:잠겼|정지|비활성화|제한)|비정상적인\s*활동|의심스러운\s*로그인|본인(?:임을)?\s*확인",
+            re.I,
+        ),
+        "checkpoint",
+    ),
+    (
+        re.compile(
+            r"\bchallenge_required\b|complete\s+a\s+security\s+check"
+            r"|enter\s+the\s+security\s+code|보안\s*확인",
+            re.I,
+        ),
+        "challenge",
+    ),
+    (
+        re.compile(
+            r"\blogin_required\b|(?:please\s+)?(?:log|sign)\s+in\s+to\s+continue"
+            r"|log\s+into\s+instagram|log\s+in\s+to\s+see\s+photos\s+and\s+videos"
+            r"|you['’]ve\s+been\s+logged\s+out|로그인하여\s*계속|계속하려면\s*로그인|이\s*페이지를\s*보려면\s*로그인",
+            re.I,
+        ),
+        "login",
+    ),
+)
+_IGNORED_HTML_TAGS = frozenset({"script", "style", "template", "noscript"})
+_MAX_EMBEDDED_JSON_NODES = 20_000
+
+
+def _warning_from_path(url: str) -> str:
+    path = urlsplit(url or "").path
+    if _WARNING_PATH.match(path):
+        return "login" if path.lower().startswith("/accounts/login") else path.split("/")[1].lower()
+    return ""
+
+
+def _match_warning_patterns(text: str, patterns) -> str:
+    for pattern, token in patterns:
+        if pattern.search(text):
+            return token
+    return ""
+
+
+def _warning_from_json_dict(data: dict) -> str:
+    if data.get("spam") is True:
+        return "spam"
+    if data.get("challenge") or data.get("checkpoint_url"):
+        return "challenge" if data.get("challenge") else "checkpoint"
+    match = _ACCOUNT_WARNING.search(f"{data.get('message', '')} {data.get('error_type', '')}")
+    return match.group() if match else ""
+
+
+def _warning_from_embedded_json(raw: str) -> str:
+    try:
+        root = json.loads(raw)
+    except ValueError:
+        return ""
+    stack = [root]
+    visited = 0
+    while stack and visited < _MAX_EMBEDDED_JSON_NODES:
+        node = stack.pop()
+        visited += 1
+        if isinstance(node, dict):
+            if node.get("spam") is True:
+                return "spam"
+            checkpoint_url = node.get("checkpoint_url")
+            if isinstance(checkpoint_url, str) and checkpoint_url.strip():
+                return "checkpoint"
+            challenge = node.get("challenge")
+            if isinstance(challenge, dict) and any(
+                challenge.get(k) for k in ("url", "api_path", "challenge_context")
+            ):
+                return "challenge"
+            error_type = node.get("error_type")
+            if isinstance(error_type, str):
+                match = _ACCOUNT_WARNING.search(error_type)
+                if match:
+                    return match.group().lower()
+            message = node.get("message")
+            if node.get("status") == "fail":
+                match = _ACCOUNT_WARNING.search(f"{message or ''} {error_type or ''}")
+                if match:
+                    return match.group().lower()
+            if isinstance(message, str):
+                match = _STRICT_JSON_WARNING.search(message)
+                if match:
+                    return match.group().lower()
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return ""
+
+
+class _HTMLWarningParser(HTMLParser):
+    """HTTP 200 HTML에서 구조적 경고·로그인 강제 신호만 추출한다(스크립트 내 일반 단어 오탐 방지)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.warning = ""
+        self.title_parts: list[str] = []
+        self.og_titles: list[str] = []
+        self.json_scripts: list[str] = []
+        self.visible_parts: list[str] = []
+        self.has_password_in_form = False
+        self._in_title = False
+        self._form_depth = 0
+        self._ignored_depth = 0
+        self._json_script_parts: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "meta":
+            http_equiv = attr_map.get("http-equiv", "").strip().lower()
+            content = attr_map.get("content", "")
+            if http_equiv == "refresh" and not self.warning:
+                m = _META_REFRESH_URL.search(content)
+                if m:
+                    self.warning = _warning_from_path(m.group(1))
+            elif attr_map.get("property", "").strip().lower() == "og:title" or attr_map.get("name", "").strip().lower() == "title":
+                self.og_titles.append(content)
+        elif tag == "form":
+            self._form_depth += 1
+            if not self.warning:
+                self.warning = _warning_from_path(attr_map.get("action", ""))
+        elif tag == "input" and self._form_depth > 0:
+            if attr_map.get("type", "").strip().lower() == "password":
+                self.has_password_in_form = True
+        elif tag == "title" and self._ignored_depth == 0:
+            self._in_title = True
+        elif tag in _IGNORED_HTML_TAGS:
+            self._ignored_depth += 1
+            if tag == "script" and self._ignored_depth == 1:
+                ctype = attr_map.get("type", "").split(";", 1)[0].strip().lower()
+                if ctype == "application/json":
+                    self._json_script_parts = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "form" and self._form_depth > 0:
+            self._form_depth -= 1
+        elif tag == "title":
+            self._in_title = False
+        elif tag in _IGNORED_HTML_TAGS and self._ignored_depth > 0:
+            if tag == "script" and self._ignored_depth == 1 and self._json_script_parts is not None:
+                self.json_scripts.append("".join(self._json_script_parts))
+                self._json_script_parts = None
+            self._ignored_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._json_script_parts is not None:
+            self._json_script_parts.append(data)
+        elif self._in_title:
+            self.title_parts.append(data)
+        elif self._ignored_depth == 0 and data.strip():
+            self.visible_parts.append(data)
+
+
+def _decode_response_text(response) -> str:
+    content_type = response.headers.get("Content-Type", "")
+    raw = getattr(response, "content", None)
+    if isinstance(raw, (bytes, bytearray)):
+        # charset 없는 text/html UTF-8 본문을 requests가 ISO-8859-1로 깨뜨리지 않게 방어한다.
+        if "charset=" not in content_type.lower():
+            return raw.decode("utf-8", errors="replace")
+        return response.text
+    text = getattr(response, "text", "")
+    return text if isinstance(text, str) else ""
+
+
+def _html_account_warning(response) -> str:
+    content_type = response.headers.get("Content-Type", "").lower()
+    html = _decode_response_text(response)
+    if not html:
+        return ""
+    stripped_head = html.lstrip()[:64].lower()
+    if "html" not in content_type and not stripped_head.startswith(("<!doctype html", "<html")):
+        return ""
+
+    parser = _HTMLWarningParser()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:
+        pass
+
+    if parser.warning:
+        return parser.warning
+    for candidate in ("".join(parser.title_parts), *parser.og_titles):
+        token = _match_warning_patterns(" ".join(candidate.split()), _HTML_TITLE_WARNING_PATTERNS)
+        if token:
+            return token
+    visible = " ".join(" ".join(parser.visible_parts).split())
+    if visible:
+        token = _match_warning_patterns(visible, _HTML_TEXT_WARNING_PATTERNS)
+        if token:
+            return token
+    for script_body in parser.json_scripts:
+        token = _warning_from_embedded_json(script_body)
+        if token:
+            return token
+    # 로그인 셸 토큰(fb_dtsg)이 없는 비밀번호 입력 폼만 로그인 강제로 본다.
+    if parser.has_password_in_form and not _FB_DTSG_TOKEN.search(html):
+        return "login"
+    return ""
+
+
 def _guard_session_responses(context) -> None:
-    """원 세션·복사 세션의 응답을 재시도·리다이렉트·정보 소실 전에 검사한다."""
+    """원 세션·복사 세션의 응답을 재시도·리다이렉트·정보 소실 전에 검사한다.
+
+    참고: instaloader 4.16.1은 로그인 세션 포스트 조회 시 GET / → POST /api/graphql
+    최소 2회 요청을 보낸다.
+    """
     stopped = None
 
     def check_response(response, **kwargs):
         nonlocal stopped
         warning = "429 Too Many Requests" if response.status_code == 429 else ""
         for url in (response.url, response.headers.get("Location", "")):
-            path = urlsplit(url or "").path
-            if re.match(r"/(?:accounts/login|challenge|checkpoint)(?:/|$)", path, re.I):
-                warning = "login" if path.lower().startswith("/accounts/login") else path.split("/")[1]
+            found = _warning_from_path(url)
+            if found:
+                warning = found
         try:
             data = response.json()
         except ValueError:
             data = None
         if isinstance(data, dict):
-            if data.get("spam") is True:
-                warning = "spam"
-            elif data.get("challenge") or data.get("checkpoint_url"):
-                warning = "challenge" if data.get("challenge") else "checkpoint"
-            else:
-                match = _ACCOUNT_WARNING.search(
-                    f"{data.get('message', '')} {data.get('error_type', '')}"
-                )
-                if match:
-                    warning = match.group()
+            found = _warning_from_json_dict(data)
+            if found:
+                warning = found
+        elif not warning:
+            warning = _html_account_warning(response)
         if warning:
             try:
                 # 본문·URL·쿠키 값 대신 확인된 경고 신호만 잠금에 남긴다.

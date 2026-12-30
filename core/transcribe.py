@@ -38,11 +38,18 @@ from pathlib import Path
 
 import requests
 
+from . import paths as _paths
+
 __all__ = ["transcribe_media", "is_available", "probe_audio", "TranscribeError"]
 
 _log = logging.getLogger(__name__)
 
-_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = _DEFAULT_ROOT
+
+
+def _env_file() -> Path:
+    return _paths.env_file(_ROOT, force_root=(_ROOT != _DEFAULT_ROOT))
 
 # ── local whisper 설정(round-06 계승) ───────────────────────────────────────
 # 개인 머신 경로를 하드코딩하지 않는다 — 도구 위치는 WHISPER_TRANSCRIBE_DIR로 지정.
@@ -122,24 +129,8 @@ def _classify_stderr(text: str, default: str) -> str:
 
 
 def _load_env_file(path: Path) -> dict[str, str]:
-    """`.env.local` 형식(`KEY=VALUE`, `#` 주석)을 dict로 읽는다. 파일 없으면 빈 dict.
-
-    core/llm_free.py::_load_env_file과 동일한 패턴(모듈 간 결합을 피하기 위해
-    자체 구현 — round-03 llm_free.py 자체도 독립 `_config()`를 가짐).
-    """
-    env: dict[str, str] = {}
-    if not path.exists():
-        return env
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and value:
-            env[key] = value
-    return env
+    """`.env.local` 형식(`KEY=VALUE`, `#` 주석)을 dict로 읽는다. 파일 없으면 빈 dict."""
+    return _paths.load_env_file(path)
 
 
 def _local_config() -> tuple[Path | None, int]:
@@ -148,7 +139,7 @@ def _local_config() -> tuple[Path | None, int]:
     WHISPER_TRANSCRIBE_DIR가 설정되지 않으면 tool_dir=None(도구 미구성) — 호출측이
     skipped_no_tool로 degrade한다(개인 경로 하드코딩 없음, round-23 공개 대비).
     """
-    env = _load_env_file(_ROOT / ".env.local")
+    env = _load_env_file(_env_file())
     tool_dir = (
         env.get("WHISPER_TRANSCRIBE_DIR")
         or os.environ.get("WHISPER_TRANSCRIBE_DIR")
@@ -171,7 +162,7 @@ def _transcribe_lang() -> str | None:
     """
     from .lang import _normalize
 
-    raw = os.environ.get("SIPHER_TRANSCRIBE_LANG") or _load_env_file(_ROOT / ".env.local").get(
+    raw = os.environ.get("SIPHER_TRANSCRIBE_LANG") or _load_env_file(_env_file()).get(
         "SIPHER_TRANSCRIBE_LANG"
     )
     if not raw or raw.strip().lower() == "auto":
@@ -209,7 +200,7 @@ def _groq_api_key() -> str | None:
     ※ 멀티계정/멀티키 무료한도 우회는 provider ToS 위반이라 지원하지 않는다 — 키는
     1개만. turbo/v3 모델별 버킷은 그 단일 키 안에서 Groq가 제공한 것이다.
     """
-    env = _load_env_file(_ROOT / ".env.local")
+    env = _load_env_file(_env_file())
     return env.get("GROQ_API_KEY") or os.environ.get("GROQ_API_KEY") or None
 
 

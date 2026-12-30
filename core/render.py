@@ -132,7 +132,7 @@ def _render_items(result: dict) -> list[str]:
 
 
 def _render_comments(result: dict) -> list[str]:
-    comments = result.get("comments") or []
+    comments = _dicts(result.get("comments"))
     if not comments:
         return []
     meta = result.get("meta") or {}

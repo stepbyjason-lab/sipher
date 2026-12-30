@@ -29,21 +29,24 @@ def _add_auth_opts(ap: argparse.ArgumentParser) -> None:
                     choices=["persistent", "browser", "cookies_txt"],
                     help="인증 방식(기본: 자동 선택 — 순서는 adapters/facebook/auth.py의 resolve_auth_mode())")
     ap.add_argument("--profile-dir", default=None,
-                    help="persistent 프로필 디렉토리(기본: .env.local의 FACEBOOK_PROFILE_DIR)")
+                    help="persistent 프로필 디렉토리(기본: SIPHER_HOME/.env.local의 FACEBOOK_PROFILE_DIR)")
     ap.add_argument("--cookies", default=None,
-                    help="cookies_txt 모드 Netscape 쿠키 경로(기본: .env.local의 FACEBOOK_COOKIES_FILE)")
+                    help="cookies_txt 모드 Netscape 쿠키 경로(기본: SIPHER_HOME/.env.local의 FACEBOOK_COOKIES_FILE)")
     ap.add_argument("--browser", default="firefox", help="browser 모드 소스 브라우저")
     ap.add_argument("--headful", action="store_true", help="브라우저 창 표시(디버그)")
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="sipher-fb")
+    ap = argparse.ArgumentParser(
+        prog="sipher-fb",
+        description="페이스북은 한 번에 하나씩만 연다(동시 실행 자동 직렬화, 횟수 상한 없음).",
+    )
     ap.add_argument("-v", "--verbose", action="store_true", help="debug 로그")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     pl = sub.add_parser("login", help="persistent 프로필 로그인(사용자 1회)")
     pl.add_argument("--profile-dir", default=None,
-                    help="persistent 프로필 디렉토리(기본: .env.local의 FACEBOOK_PROFILE_DIR)")
+                    help="persistent 프로필 디렉토리(기본: SIPHER_HOME/.env.local의 FACEBOOK_PROFILE_DIR)")
     pl.add_argument("--timeout", type=int, default=300, dest="timeout_sec")
 
     pf = sub.add_parser("fetch", help="단일 포스트 URL → 정규화 JSON")
@@ -53,7 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--deep", action="store_true",
                     help="앨범 set 전체 확장(포스트 밖 사진까지 — 과수집 위험, 기본 off)")
     pf.add_argument("--comments", action="store_true",
-                    help="댓글 본문 보강(round-14, 옵트인 — 추가 DOM 왕복, 기본 off)")
+                    help="댓글 본문 보강(옵트인 — 더 나올 것이 없을 때까지 수집, 기본 off)")
+    pf.add_argument("--limit", type=int, default=None,
+                    help="수집할 댓글 수 상한(미지정 시 끝까지 수집, 지정 시 --comments 자동 활성)")
     _add_auth_opts(pf)
 
     ps = sub.add_parser("scrape", help="프로필/페이지 → 정규화 JSON 배열")
@@ -65,7 +70,9 @@ def main(argv: list[str] | None = None) -> int:
     ps.add_argument("--deep", action="store_true",
                     help="앨범 set 전체 확장(포스트 밖 사진까지 — 과수집 위험, 기본 off)")
     ps.add_argument("--comments", action="store_true",
-                    help="댓글 본문 보강(round-14, 옵트인 — 각 포스트당 추가 DOM 왕복, 기본 off)")
+                    help="댓글 본문 보강(옵트인 — 각 포스트당 더 나올 것이 없을 때까지 수집, 기본 off)")
+    ps.add_argument("--limit", type=int, default=None,
+                    help="포스트당 수집할 댓글 수 상한(미지정 시 끝까지 수집, 지정 시 --comments 자동 활성)")
     _add_auth_opts(ps)
 
     args = ap.parse_args(argv)
@@ -92,7 +99,8 @@ def main(argv: list[str] | None = None) -> int:
                 profile_dir=args.profile_dir, cookies_path=args.cookies,
                 browser_name=args.browser, headless=not args.headful,
                 with_video=not args.no_video, deep=args.deep,
-                comments=args.comments,
+                comments=bool(args.comments or args.limit is not None),
+                limit=args.limit,
             )
         else:  # scrape
             result = scrape_profile_normalized(
@@ -101,7 +109,8 @@ def main(argv: list[str] | None = None) -> int:
                 browser_name=args.browser, headless=not args.headful,
                 max_scrolls=args.max_scrolls, enrich=not args.no_enrich,
                 with_video=not args.no_video, deep=args.deep,
-                comments=args.comments,
+                comments=bool(args.comments or args.limit is not None),
+                limit=args.limit,
             )
     except KeyboardInterrupt:
         print("\n중단됨", file=sys.stderr)

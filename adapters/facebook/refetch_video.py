@@ -34,7 +34,15 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from typing import TYPE_CHECKING
 
 from .refetch_images import _FOCUS_SCOPE_JS, _owner_token
-from .scrape import _ALLOWED_CDN_HOST, _atomic_write, _redact, resolve_target
+from .scrape import (
+    _ALLOWED_CDN_HOST,
+    _PostVisit,
+    _atomic_write,
+    _is_reel_url,
+    _redact,
+    raise_if_login_required,
+    resolve_target,
+)
 
 if TYPE_CHECKING:
     from playwright.sync_api import APIRequestContext, BrowserContext, Page
@@ -267,11 +275,13 @@ def count_post_videos(page: Page, owner_token: str | None) -> int | None:
 
 
 def enrich_post_videos(ctx: BrowserContext, permalink: str, *,
-                       media_dir: str | Path | None = None) -> dict:
+                       media_dir: str | Path | None = None,
+                       _visit: _PostVisit | None = None) -> dict:
     """permalink 1건 → 영상 보강 결과 dict.
 
     네트워크 캡처(.mp4/.m4s, fbcdn)와 DOM 스캔을 합쳐 video id로 dedup,
     media_dir 지정 시 즉시 다운로드. 캡처 URL은 DOM보다 우선(라벨 network_capture).
+    _visit에 열린 페이지가 있으면 재방문(goto) 없이 초기 캡처 목록을 이어받아 트리거·스캔한다.
     반환: {permalink, final_url, video_urls, local_videos, video_label, video_count, post_video_count}.
     video_count는 페이지 전체 계수, post_video_count는 포커스 글 안 `<video>` 수(R01-H1, 모르면 None).
     final_url은 영상 트리거 전 page.url(공유 링크가 리다이렉트된 주소)이다.
@@ -282,45 +292,80 @@ def enrich_post_videos(ctx: BrowserContext, permalink: str, *,
         media = Path(media_dir)
         media.mkdir(parents=True, exist_ok=True)
 
-    page = ctx.new_page()
-    captured: list[str] = []
+    owns_page = _visit is None or _visit.page is None
+    page = ctx.new_page() if owns_page else _visit.page
+    assert page is not None
+    reused = False
+    if not owns_page and _visit is not None:
+        raise_if_login_required(page)
+        reused = _visit.can_reuse_page()
 
-    def on_request(req) -> None:  # noqa: ANN001 (playwright Request)
-        u = getattr(req, "url", "")
-        if _is_fb_video_cdn(u):
-            captured.append(u)
+    captured: list[str] = _visit.captured_videos if (_visit is not None and not owns_page) else []
+    local_listener = None
 
-    page.on("request", on_request)
+    if owns_page:
+        def on_request(req) -> None:  # noqa: ANN001 (playwright Request)
+            u = getattr(req, "url", "")
+            if _is_fb_video_cdn(u):
+                captured.append(u)
+
+        local_listener = on_request
+        page.on("request", on_request)
+    elif _visit is not None:
+        _visit.attach_video_capture(page)
+
     dom_videos: list[str] = []
     final_url: str | None = None
     post_video_count: int | None = None
-    _log.info("영상 보강 시작 — 페이지 로딩·네트워크 캡처 %s", _redact(url))
+    _log.info(
+        "영상 보강 시작 — %s %s",
+        "열린 페이지 재사용·네트워크 캡처" if reused else "페이지 로딩·네트워크 캡처",
+        _redact(url),
+    )
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        try:
-            page.wait_for_selector('div[role="article"]', timeout=8000)
-        except Exception:
-            _log.debug("article 미로딩(계속) %s", _redact(url))
-        page.wait_for_timeout(800)
+        if not reused:
+            if _visit is not None:
+                captured.clear()
+            target_url = (_visit.final_url if (_visit is not None and _visit.final_url) else None) or url
+            page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+            wait_sel = (
+                'div[role="complementary"], div[role="main"]'
+                if (_is_reel_url(page.url) or _is_reel_url(target_url))
+                else 'div[role="article"]'
+            )
+            try:
+                page.wait_for_selector(wait_sel, timeout=8000)
+            except Exception:
+                _log.debug("article 미로딩(계속) %s", _redact(url))
+            page.wait_for_timeout(800)
+            if _visit is not None:
+                raise_if_login_required(page)
+                _visit.bind_loaded_page(page)
         # 트리거가 사진·영상을 눌러 주소를 사진 뷰어(/photo/?fbid=…)로 바꿀 수 있다 — 글 주인
         # 토큰과 final_url은 그 전에 읽는다. 계수는 <video>가 늦게 그려지므로 트리거·스캔 뒤다.
-        final_url = page.url
+        final_url = (_visit.final_url if (_visit is not None and reused and _visit.final_url) else None) or page.url
         owner = _owner_token(final_url)
         trigger_video_load(page)
-        page.wait_for_timeout(2000)  # 비디오 로드 시간 확보
+        page.wait_for_timeout(2000)  # 비디오 로드·게시물 체류 시간 확보
+        if _visit is not None:
+            raise_if_login_required(page)
         dom_videos = scan_dom_videos(page)
         post_video_count = count_post_videos(page, owner)
         _log.info("포커스 글 영상 수=%s (글 주인=%s)",
                   "미상" if post_video_count is None else post_video_count, owner or "미상")
     finally:
-        try:
-            page.remove_listener("request", on_request)
-        except Exception as exc:
-            _log.debug("listener 제거 실패 — %s", type(exc).__name__)
-        try:
-            page.close()
-        except Exception as exc:
-            _log.debug("page.close 실패 — %s", type(exc).__name__)
+        if local_listener is not None:
+            try:
+                page.remove_listener("request", local_listener)
+            except Exception as exc:
+                _log.debug("listener 제거 실패 — %s", type(exc).__name__)
+        elif _visit is not None:
+            _visit.detach_video_capture()
+        if owns_page:
+            try:
+                page.close()
+            except Exception as exc:
+                _log.debug("page.close 실패 — %s", type(exc).__name__)
 
     # 캡처(네트워크) 우선 → DOM 백업. id 기준 dedup.
     video_urls = dedup_by_video_id(captured + dom_videos)

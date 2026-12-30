@@ -1,7 +1,7 @@
 r"""
 sipher-web CLI.
 
-  python -m adapters.web.cli fetch <URL> [--js auto|true|false] [--timeout N]
+  python -m adapters.web.cli fetch <URL> [--js auto|true|false] [--timeout N] [--max-pages N]
 
 fetch : 임의 http(s) 아티클 URL → 정규화 JSON(stdout)
 
@@ -9,6 +9,7 @@ fetch : 임의 http(s) 아티클 URL → 정규화 JSON(stdout)
   --js MODE      auto(기본, SSR 껍데기 의심 시 자동 JS 렌더 승격) |
                  true(항상 JS 렌더 강제) | false(정적 tier1만, 승격 안 함)
   --timeout N    tier1 요청 타임아웃 초(기본 25)
+  --max-pages N  수집할 페이지 상한(기본 3, 최대 10)
 """
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     pf.add_argument("--js", type=_parse_js, default="auto",
                      help="auto(기본)/true(강제 렌더)/false(정적만)")
     pf.add_argument("--timeout", type=int, default=25, help="tier1 타임아웃 초(기본 25)")
+    pf.add_argument("--max-pages", type=int, default=3, help="수집할 페이지 상한 (1~10)")
 
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -53,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
 
     try:
-        result = fetch(args.url, js=args.js, timeout=args.timeout)
+        result = fetch(args.url, js=args.js, timeout=args.timeout, max_pages=args.max_pages)
     except KeyboardInterrupt:
         print("\n중단됨", file=sys.stderr)
         return 130
